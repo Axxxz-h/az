@@ -1,0 +1,330 @@
+{
+  "name": "Monitor a web page or feed for keywords and send Telegram alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "### How it works\nThis workflow helps anyone who needs to know when a word or phrase appears on a web page, RSS feed, or JSON API. Every 30 minutes it fetches one source URL, searches the returned text for your keywords, and sends a Telegram alert only when the matched keyword set changes, or again after your repeat-alert cooldown. Repeat matches are remembered in workflow static data, so an unchanged page does not alert on every run.\n\n### Setup\nCreate a Telegram bot with BotFather and connect it as the Telegram credential. In **Set monitor settings**, replace the source URL, label, keywords, and chat ID, then adjust case sensitivity and cooldown if needed. Test once with the included example values, confirm the match branch, then publish the workflow so the schedule and deduplication run in production.\n\n### Customization\nChange the schedule interval, duplicate this workflow for another source, or edit the Code node message format. Pages that require login, JavaScript rendering, or CAPTCHA are not supported.",
+        "height": 340,
+        "width": 560,
+        "color": 4
+      },
+      "id": "41f7a5f8-b4c6-4276-87eb-0de42741f00e",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -560
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 1 · Configure and schedule\nSet the source, keywords, chat ID, and check interval.",
+        "height": 300,
+        "width": 440,
+        "color": 7
+      },
+      "id": "86ac04ee-0d2d-4125-9b5c-df08242f17e3",
+      "name": "Section: Configure",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2 · Fetch and match\nDownload the source, find keywords, and suppress unchanged repeat matches.",
+        "height": 300,
+        "width": 660,
+        "color": 7
+      },
+      "id": "50eb2c2d-d209-474c-80b3-cfbb4dbd40bf",
+      "name": "Section: Fetch and match",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        400,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3 · Alert\nSend a Telegram message only for a new or cooled-down match.",
+        "height": 420,
+        "width": 320,
+        "color": 7
+      },
+      "id": "9e9bc8ad-8c52-4083-8736-a86e43757764",
+      "name": "Section: Alert",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1060,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "280baf77-12c6-4880-94c9-f8a92c399f7c",
+      "name": "Check every 30 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d263e49d-de33-4f2e-ba43-2b746c2441c9",
+              "name": "sourceUrl",
+              "value": "https://example.com",
+              "type": "string"
+            },
+            {
+              "id": "cefde148-1be5-48a1-931d-b787640ac1a0",
+              "name": "sourceLabel",
+              "value": "Example Domain",
+              "type": "string"
+            },
+            {
+              "id": "6d3bd022-58f7-4ab9-96b4-3a55ec0a245a",
+              "name": "keywords",
+              "value": "example domain",
+              "type": "string"
+            },
+            {
+              "id": "fbfcb31c-a086-4c36-9be9-76099617e0da",
+              "name": "telegramChatId",
+              "value": "REPLACE_WITH_YOUR_CHAT_ID",
+              "type": "string"
+            },
+            {
+              "id": "923308f7-bc55-47bd-9e7f-970c6afd10c6",
+              "name": "caseSensitive",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "f2996af4-46eb-453c-b4fb-f0ec57aaf5e9",
+              "name": "repeatAlertCooldownHours",
+              "value": 24,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d68c0597-c82b-404f-8621-a22940f4017e",
+      "name": "Set monitor settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "Replace every value here with your own source, keywords, and Telegram chat ID. Keywords are comma-separated."
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.sourceUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "text/html,application/rss+xml,application/xml,application/json;q=0.9,*/*;q=0.8"
+            },
+            {
+              "name": "User-Agent",
+              "value": "n8n keyword monitor template"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "f8654c41-67df-4bbc-8cd9-14e1e962f3b5",
+      "name": "Fetch source content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "notes": "Fetches the configured web page, RSS feed, or JSON API as text."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Match configured keywords against the fetched source text and\n// suppress repeat alerts for an unchanged matched keyword set.\n\nconst settings = $('Set monitor settings').first().json;\nconst sourceUrl = String(settings.sourceUrl || '').trim();\nconst sourceLabel = String(settings.sourceLabel || sourceUrl || 'Monitored source').trim();\nconst caseSensitive = settings.caseSensitive === true;\nconst cooldownHours = Number(settings.repeatAlertCooldownHours ?? 24);\n\nconst keywords = [...new Set(\n  String(settings.keywords || '')\n    .split(/[\\n,;]+/)\n    .map((keyword) => keyword.trim())\n    .filter(Boolean)\n)];\n\nif (!sourceUrl) {\n  throw new Error('Set sourceUrl in the \"Set monitor settings\" node.');\n}\nif (keywords.length === 0) {\n  throw new Error('Add at least one keyword in the \"Set monitor settings\" node.');\n}\n\n// The HTTP Request node returns text in `data` for non-JSON responses\n// and parsed JSON for JSON APIs. Handle both shapes.\nconst response = $input.first().json || {};\nlet rawText;\nif (typeof response.data === 'string') {\n  rawText = response.data;\n} else if (typeof response.body === 'string') {\n  rawText = response.body;\n} else {\n  rawText = JSON.stringify(response);\n}\n\nfunction decodeEntities(text) {\n  return text\n    .replace(/&nbsp;/gi, ' ')\n    .replace(/&amp;/gi, '&')\n    .replace(/&lt;/gi, '<')\n    .replace(/&gt;/gi, '>')\n    .replace(/&quot;/gi, '\"')\n    .replace(/&#39;|&apos;/gi, \"'\");\n}\n\nconst plainText = decodeEntities(\n  rawText\n    .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n    .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n    .replace(/<[^>]+>/g, ' ')\n).replace(/\\s+/g, ' ').trim();\n\nconst haystack = caseSensitive ? plainText : plainText.toLowerCase();\nconst matchedKeywords = keywords.filter((keyword) => {\n  const needle = caseSensitive ? keyword : keyword.toLowerCase();\n  return haystack.includes(needle);\n});\n\nlet snippet = '';\nif (matchedKeywords.length > 0) {\n  const first = matchedKeywords[0];\n  const needle = caseSensitive ? first : first.toLowerCase();\n  const index = haystack.indexOf(needle);\n  const start = Math.max(0, index - 90);\n  const end = Math.min(plainText.length, index + first.length + 150);\n  snippet = plainText.slice(start, end).trim();\n  if (start > 0) snippet = '...' + snippet;\n  if (end < plainText.length) snippet = snippet + '...';\n}\n\nfunction escapeHtml(text) {\n  return String(text)\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n}\n\n// Deduplication state. n8n saves workflow static data for production\n// executions of a published workflow, not for manual test runs.\nconst staticData = $getWorkflowStaticData('global');\nstaticData.keywordMonitorByUrl = staticData.keywordMonitorByUrl || {};\nconst previous = staticData.keywordMonitorByUrl[sourceUrl] || {};\nconst matchedKey = matchedKeywords\n  .map((keyword) => keyword.toLowerCase())\n  .sort()\n  .join('|');\nconst now = Date.now();\n\nlet shouldAlert = false;\nlet reason = 'no-match';\n\nif (matchedKeywords.length === 0) {\n  // Clearing the remembered set means a later reappearance alerts again.\n  staticData.keywordMonitorByUrl[sourceUrl] = {\n    matchedKey: '',\n    lastAlertAt: previous.lastAlertAt || 0,\n  };\n} else if (previous.matchedKey !== matchedKey) {\n  shouldAlert = true;\n  reason = 'new-match';\n  staticData.keywordMonitorByUrl[sourceUrl] = {\n    matchedKey,\n    lastAlertAt: now,\n  };\n} else if (\n  cooldownHours > 0 &&\n  now - (previous.lastAlertAt || 0) >= cooldownHours * 60 * 60 * 1000\n) {\n  shouldAlert = true;\n  reason = 'repeat-after-cooldown';\n  staticData.keywordMonitorByUrl[sourceUrl] = {\n    matchedKey,\n    lastAlertAt: now,\n  };\n} else {\n  reason = 'unchanged-match';\n}\n\nconst checkedAt = new Date(now).toISOString();\nconst message = [\n  '🔔 <b>Keyword match</b>',\n  '',\n  `<b>Source:</b> ${escapeHtml(sourceLabel)}`,\n  `<b>Matched:</b> ${escapeHtml(matchedKeywords.join(', '))}`,\n  snippet ? `<b>Context:</b> ${escapeHtml(snippet)}` : '',\n  `<b>Checked:</b> ${checkedAt}`,\n  sourceUrl,\n].filter(Boolean).join('\\n');\n\nreturn [{\n  json: {\n    shouldAlert,\n    reason,\n    matchedKeywords,\n    matchedKeywordsText: matchedKeywords.join(', '),\n    sourceUrl,\n    sourceLabel,\n    snippet,\n    checkedAt,\n    message,\n  },\n}];\n"
+      },
+      "id": "96344964-4276-4c3a-8363-442d4a952dd9",
+      "name": "Match keywords and deduplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "notes": "Matches keywords in plain text and remembers the last matched set in workflow static data."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "77fb4924-42a0-4eb2-a5dc-bb35e26485c0",
+              "leftValue": "={{ $json.shouldAlert }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e10ea0c9-b821-40f0-b008-605fb8649fe2",
+      "name": "New keyword match?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Set monitor settings').first().json.telegramChatId }}",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "2447512f-bed0-43c7-a34b-6d4acf8e4ea5",
+      "name": "Send Telegram alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        -80
+      ],
+      "credentials": {
+        "telegramApi": {
+          "name": "Telegram account"
+        }
+      },
+      "notes": "Connect your own Telegram bot credential. Never paste the bot token into a node."
+    },
+    {
+      "parameters": {},
+      "id": "c1e317ae-e6fe-489b-95d6-f3b2eb0a48d1",
+      "name": "No alert needed",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        120
+      ]
+    }
+  ],
+  "connections": {
+    "Check every 30 minutes": {
+      "main": [
+        [
+          {
+            "node": "Set monitor settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set monitor settings": {
+      "main": [
+        [
+          {
+            "node": "Fetch source content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch source content": {
+      "main": [
+        [
+          {
+            "node": "Match keywords and deduplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match keywords and deduplicate": {
+      "main": [
+        [
+          {
+            "node": "New keyword match?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New keyword match?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No alert needed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

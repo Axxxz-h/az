@@ -3,7 +3,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "### How it works\nThis workflow helps anyone who needs to know when a word or phrase appears on a web page, RSS feed, or JSON API. Every 30 minutes it fetches one source URL, searches the returned text for your keywords, and sends a Telegram alert only when the matched keyword set changes, or again after your repeat-alert cooldown. Repeat matches are remembered in workflow static data, so an unchanged page does not alert on every run.\n\n### Setup\nCreate a Telegram bot with BotFather and connect it as the Telegram credential. In **Set monitor settings**, replace the source URL, label, keywords, and chat ID, then adjust case sensitivity and cooldown if needed. Test once with the included example values, confirm the match branch, then publish the workflow so the schedule and deduplication run in production.\n\n### Customization\nChange the schedule interval, duplicate this workflow for another source, or edit the Code node message format. Pages that require login, JavaScript rendering, or CAPTCHA are not supported.",
+        "content": "### How it works\nThis workflow helps anyone who needs to know when a word or phrase appears on a web page, RSS feed, or JSON API. Every 30 minutes it fetches one source URL, searches the returned text for your keywords, and sends a Telegram alert only when the matched keyword set changes, or again after your repeat-alert cooldown. Repeat matches are remembered in workflow static data, so an unchanged page does not alert on every run.\n\n### Setup\nCreate a Telegram bot with BotFather and connect it as the Telegram credential. In **Set monitor settings**, replace the source URL, label, keywords (comma-separated), and chat ID, then adjust case sensitivity and cooldown if needed. Test once with the included example values, confirm the match branch, then publish the workflow so the schedule and deduplication run in production. A manual test alert does not save deduplication state, so the first scheduled run may alert once more.\n\n### Customization\nChange the schedule interval, duplicate this workflow for another source, or edit the Code node message format. Pages that require login, JavaScript rendering, or CAPTCHA are not supported.",
         "height": 340,
         "width": 560,
         "color": 4
@@ -53,7 +53,7 @@
       "parameters": {
         "content": "## 3 · Alert\nSend a Telegram message only for a new or cooled-down match.",
         "height": 420,
-        "width": 320,
+        "width": 560,
         "color": 7
       },
       "id": "9e9bc8ad-8c52-4083-8736-a86e43757764",
@@ -173,11 +173,14 @@
         440,
         0
       ],
-      "notes": "Fetches the configured web page, RSS feed, or JSON API as text."
+      "notes": "Fetches the configured web page, RSS feed, or JSON API as text.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
     },
     {
       "parameters": {
-        "jsCode": "// Match configured keywords against the fetched source text and\n// suppress repeat alerts for an unchanged matched keyword set.\n\nconst settings = $('Set monitor settings').first().json;\nconst sourceUrl = String(settings.sourceUrl || '').trim();\nconst sourceLabel = String(settings.sourceLabel || sourceUrl || 'Monitored source').trim();\nconst caseSensitive = settings.caseSensitive === true;\nconst cooldownHours = Number(settings.repeatAlertCooldownHours ?? 24);\n\nconst keywords = [...new Set(\n  String(settings.keywords || '')\n    .split(/[\\n,;]+/)\n    .map((keyword) => keyword.trim())\n    .filter(Boolean)\n)];\n\nif (!sourceUrl) {\n  throw new Error('Set sourceUrl in the \"Set monitor settings\" node.');\n}\nif (keywords.length === 0) {\n  throw new Error('Add at least one keyword in the \"Set monitor settings\" node.');\n}\n\n// The HTTP Request node returns text in `data` for non-JSON responses\n// and parsed JSON for JSON APIs. Handle both shapes.\nconst response = $input.first().json || {};\nlet rawText;\nif (typeof response.data === 'string') {\n  rawText = response.data;\n} else if (typeof response.body === 'string') {\n  rawText = response.body;\n} else {\n  rawText = JSON.stringify(response);\n}\n\nfunction decodeEntities(text) {\n  return text\n    .replace(/&nbsp;/gi, ' ')\n    .replace(/&amp;/gi, '&')\n    .replace(/&lt;/gi, '<')\n    .replace(/&gt;/gi, '>')\n    .replace(/&quot;/gi, '\"')\n    .replace(/&#39;|&apos;/gi, \"'\");\n}\n\nconst plainText = decodeEntities(\n  rawText\n    .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n    .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n    .replace(/<[^>]+>/g, ' ')\n).replace(/\\s+/g, ' ').trim();\n\nconst haystack = caseSensitive ? plainText : plainText.toLowerCase();\nconst matchedKeywords = keywords.filter((keyword) => {\n  const needle = caseSensitive ? keyword : keyword.toLowerCase();\n  return haystack.includes(needle);\n});\n\nlet snippet = '';\nif (matchedKeywords.length > 0) {\n  const first = matchedKeywords[0];\n  const needle = caseSensitive ? first : first.toLowerCase();\n  const index = haystack.indexOf(needle);\n  const start = Math.max(0, index - 90);\n  const end = Math.min(plainText.length, index + first.length + 150);\n  snippet = plainText.slice(start, end).trim();\n  if (start > 0) snippet = '...' + snippet;\n  if (end < plainText.length) snippet = snippet + '...';\n}\n\nfunction escapeHtml(text) {\n  return String(text)\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n}\n\n// Deduplication state. n8n saves workflow static data for production\n// executions of a published workflow, not for manual test runs.\nconst staticData = $getWorkflowStaticData('global');\nstaticData.keywordMonitorByUrl = staticData.keywordMonitorByUrl || {};\nconst previous = staticData.keywordMonitorByUrl[sourceUrl] || {};\nconst matchedKey = matchedKeywords\n  .map((keyword) => keyword.toLowerCase())\n  .sort()\n  .join('|');\nconst now = Date.now();\n\nlet shouldAlert = false;\nlet reason = 'no-match';\n\nif (matchedKeywords.length === 0) {\n  // Clearing the remembered set means a later reappearance alerts again.\n  staticData.keywordMonitorByUrl[sourceUrl] = {\n    matchedKey: '',\n    lastAlertAt: previous.lastAlertAt || 0,\n  };\n} else if (previous.matchedKey !== matchedKey) {\n  shouldAlert = true;\n  reason = 'new-match';\n  staticData.keywordMonitorByUrl[sourceUrl] = {\n    matchedKey,\n    lastAlertAt: now,\n  };\n} else if (\n  cooldownHours > 0 &&\n  now - (previous.lastAlertAt || 0) >= cooldownHours * 60 * 60 * 1000\n) {\n  shouldAlert = true;\n  reason = 'repeat-after-cooldown';\n  staticData.keywordMonitorByUrl[sourceUrl] = {\n    matchedKey,\n    lastAlertAt: now,\n  };\n} else {\n  reason = 'unchanged-match';\n}\n\nconst checkedAt = new Date(now).toISOString();\nconst message = [\n  '🔔 <b>Keyword match</b>',\n  '',\n  `<b>Source:</b> ${escapeHtml(sourceLabel)}`,\n  `<b>Matched:</b> ${escapeHtml(matchedKeywords.join(', '))}`,\n  snippet ? `<b>Context:</b> ${escapeHtml(snippet)}` : '',\n  `<b>Checked:</b> ${checkedAt}`,\n  sourceUrl,\n].filter(Boolean).join('\\n');\n\nreturn [{\n  json: {\n    shouldAlert,\n    reason,\n    matchedKeywords,\n    matchedKeywordsText: matchedKeywords.join(', '),\n    sourceUrl,\n    sourceLabel,\n    snippet,\n    checkedAt,\n    message,\n  },\n}];\n"
+        "jsCode": "// Match configured keywords against the fetched source text and\n// suppress repeat alerts for an unchanged matched keyword set.\n\nconst settings = $('Set monitor settings').first().json;\nconst sourceUrl = String(settings.sourceUrl || '').trim();\nconst sourceLabel = String(settings.sourceLabel || sourceUrl || 'Monitored source').trim();\nconst caseSensitive = settings.caseSensitive === true;\nconst cooldownHours = Number(settings.repeatAlertCooldownHours ?? 24);\n\nconst seenKeywords = new Set();\nconst keywords = String(settings.keywords || '')\n  .split(/[\\n,;]+/)\n  .map((keyword) => keyword.trim())\n  .filter((keyword) => {\n    if (!keyword) return false;\n    // Drop duplicates; when matching is case-insensitive, \"Example\"\n    // and \"example\" are the same keyword and should alert once.\n    const key = caseSensitive ? keyword : keyword.toLowerCase();\n    if (seenKeywords.has(key)) return false;\n    seenKeywords.add(key);\n    return true;\n  });\n\nif (!sourceUrl) {\n  throw new Error('Set sourceUrl in the \"Set monitor settings\" node.');\n}\nif (keywords.length === 0) {\n  throw new Error('Add at least one keyword in the \"Set monitor settings\" node.');\n}\n\n// The HTTP Request node returns text in `data` for non-JSON responses\n// and parsed JSON for JSON APIs. Handle both shapes.\nconst response = $input.first().json || {};\nlet rawText;\nif (typeof response.data === 'string') {\n  rawText = response.data;\n} else if (typeof response.body === 'string') {\n  rawText = response.body;\n} else {\n  rawText = JSON.stringify(response);\n}\n\nfunction decodeEntities(text) {\n  return text\n    .replace(/&nbsp;/gi, ' ')\n    .replace(/&amp;/gi, '&')\n    .replace(/&lt;/gi, '<')\n    .replace(/&gt;/gi, '>')\n    .replace(/&quot;/gi, '\"')\n    .replace(/&#39;|&apos;/gi, \"'\");\n}\n\nconst plainText = decodeEntities(\n  rawText\n    .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n    .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n    .replace(/<[^>]+>/g, ' ')\n).replace(/\\s+/g, ' ').trim();\n\nconst haystack = caseSensitive ? plainText : plainText.toLowerCase();\nconst matchedKeywords = keywords.filter((keyword) => {\n  const needle = caseSensitive ? keyword : keyword.toLowerCase();\n  return haystack.includes(needle);\n});\n\nlet snippet = '';\nif (matchedKeywords.length > 0) {\n  const first = matchedKeywords[0];\n  const needle = caseSensitive ? first : first.toLowerCase();\n  const index = haystack.indexOf(needle);\n  const start = Math.max(0, index - 90);\n  const end = Math.min(plainText.length, index + first.length + 150);\n  snippet = plainText.slice(start, end).trim();\n  if (start > 0) snippet = '...' + snippet;\n  if (end < plainText.length) snippet = snippet + '...';\n}\n\nfunction escapeHtml(text) {\n  return String(text)\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n}\n\n// Deduplication state. n8n saves workflow static data for production\n// executions of a published workflow, not for manual test runs.\n// This node only reads the previous state and decides. When an alert\n// is due, the state is written by \"Remember sent alert\" after the\n// Telegram node succeeds, so a failed send does not mark the match\n// as already alerted and the next run retries it.\nconst staticData = $getWorkflowStaticData('global');\nstaticData.keywordMonitorByUrl = staticData.keywordMonitorByUrl || {};\nconst previous = staticData.keywordMonitorByUrl[sourceUrl] || {};\nconst matchedKey = matchedKeywords\n  .map((keyword) => keyword.toLowerCase())\n  .sort()\n  .join('|');\nconst now = Date.now();\n\nlet shouldAlert = false;\nlet reason = 'no-match';\n\nif (matchedKeywords.length === 0) {\n  // Clearing the remembered set means a later reappearance alerts again.\n  staticData.keywordMonitorByUrl[sourceUrl] = {\n    matchedKey: '',\n    lastAlertAt: previous.lastAlertAt || 0,\n  };\n} else if (previous.matchedKey !== matchedKey) {\n  shouldAlert = true;\n  reason = 'new-match';\n} else if (\n  cooldownHours > 0 &&\n  now - (previous.lastAlertAt || 0) >= cooldownHours * 60 * 60 * 1000\n) {\n  shouldAlert = true;\n  reason = 'repeat-after-cooldown';\n} else {\n  reason = 'unchanged-match';\n}\n\nconst checkedAt = new Date(now).toISOString();\nconst message = [\n  '🔔 <b>Keyword match</b>',\n  '',\n  `<b>Source:</b> ${escapeHtml(sourceLabel)}`,\n  `<b>Matched:</b> ${escapeHtml(matchedKeywords.join(', '))}`,\n  snippet ? `<b>Context:</b> ${escapeHtml(snippet)}` : '',\n  `<b>Checked:</b> ${checkedAt}`,\n  escapeHtml(sourceUrl),\n].filter(Boolean).join('\\n');\n\nreturn [{\n  json: {\n    shouldAlert,\n    reason,\n    matchedKeywords,\n    matchedKeywordsText: matchedKeywords.join(', '),\n    sourceUrl,\n    sourceLabel,\n    snippet,\n    checkedAt,\n    matchedKey,\n    alertAt: now,\n    message,\n  },\n}];\n"
       },
       "id": "96344964-4276-4c3a-8363-442d4a952dd9",
       "name": "Match keywords and deduplicate",
@@ -187,7 +190,7 @@
         660,
         0
       ],
-      "notes": "Matches keywords in plain text and remembers the last matched set in workflow static data."
+      "notes": "Matches keywords in plain text and decides whether to alert by comparing with the last alerted set in workflow static data. State is written only after a successful Telegram send."
     },
     {
       "parameters": {
@@ -245,7 +248,24 @@
           "name": "Telegram account"
         }
       },
-      "notes": "Connect your own Telegram bot credential. Never paste the bot token into a node."
+      "notes": "Connect your own Telegram bot credential. Never paste the bot token into a node.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs only after Telegram accepted the alert, so a failed send\n// (wrong chat ID, revoked credential, rate limit) does not mark\n// the match as already alerted; the next run retries it.\nconst match = $('Match keywords and deduplicate').first().json;\nconst staticData = $getWorkflowStaticData('global');\nstaticData.keywordMonitorByUrl = staticData.keywordMonitorByUrl || {};\nstaticData.keywordMonitorByUrl[match.sourceUrl] = {\n  matchedKey: match.matchedKey,\n  lastAlertAt: match.alertAt || Date.now(),\n};\nreturn [{\n  json: {\n    remembered: true,\n    sourceUrl: match.sourceUrl,\n    matchedKey: match.matchedKey,\n  },\n}];\n"
+      },
+      "id": "a0023609-de75-4c60-a89a-8cfb03ab4bbd",
+      "name": "Remember sent alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -80
+      ],
+      "notes": "Saves the alerted keyword set to workflow static data after a successful Telegram send."
     },
     {
       "parameters": {},
@@ -316,6 +336,17 @@
         [
           {
             "node": "No alert needed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram alert": {
+      "main": [
+        [
+          {
+            "node": "Remember sent alert",
             "type": "main",
             "index": 0
           }

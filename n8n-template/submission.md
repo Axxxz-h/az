@@ -12,13 +12,16 @@ Monitor a web page or feed for keywords and send Telegram alerts
 Note: n8n's Creator portal generates the library title and description
 automatically, so this title is a reference for the workflow name. The text
 reviewers and users actually read is the yellow overview sticky note on the
-canvas (167 words, with `### How it works`, `### Setup`, `### Customization`).
+canvas (186 words, with `### How it works`, `### Setup`, `### Customization`).
 
 ## Description (reference copy)
 
 **Who it is for.** Anyone who checks the same page, RSS feed, or JSON API by
-hand waiting for a word to appear: a product back in stock, a job posting, a
-price or status change, a name in release notes.
+hand waiting for a word to appear: an "in stock" label coming back, a job
+posting, a "sold out" or "maintenance" status word, a name in release notes.
+It watches for words appearing or disappearing, not for numeric values
+changing — a price that changes while the same keywords stay on the page
+does not trigger an alert.
 
 **How it works.** Every 30 minutes the workflow fetches one configured URL as
 text, strips markup, and searches for comma-separated keywords. It sends a
@@ -54,7 +57,8 @@ The token never goes into a node, the JSON, or this document.
 
 To find a chat ID: message the bot once, then open
 `https://api.telegram.org/bot<token>/getUpdates` in a browser and read
-`message.chat.id`. For a group, add the bot to the group first; group chat IDs
+`message.chat.id`. That URL contains the bot token, so treat it as a secret:
+do not share it, screenshot it, or paste it anywhere. For a group, add the bot to the group first; group chat IDs
 are negative numbers.
 
 ## Setup steps (as the reviewer/user follows them)
@@ -72,7 +76,9 @@ are negative numbers.
 7. Publish/activate the workflow. The schedule only runs, and deduplication
    state only persists, for production executions of a published workflow —
    manual test runs do not save static data, so repeat-match suppression can
-   only be verified across two scheduled runs.
+   only be verified across two scheduled runs. Expect the first scheduled
+   run to alert once more even if your manual test already sent an alert —
+   the manual run saved no deduplication state, so this is not a dedup bug.
 
 ## How it works, node by node
 
@@ -83,10 +89,16 @@ are negative numbers.
 4. **Match keywords and deduplicate** (Code) — strips HTML/scripts/styles,
    decodes basic entities, finds matched keywords, extracts a context snippet,
    compares the matched set with workflow static data, builds the alert text.
+   It only reads state and decides; it does not mark anything as alerted.
 5. **New keyword match?** (IF) — routes on `shouldAlert`.
-6. **Send Telegram alert** (Telegram) / **No alert needed** (NoOp).
+6. **Send Telegram alert** (Telegram, retries up to 3 times) followed by
+   **Remember sent alert** (Code), which writes the alerted set to static
+   data only after Telegram accepts the message — if sending fails, the
+   match is not marked as alerted and the next run retries it. The false
+   branch goes to **No alert needed** (NoOp). The HTTP fetch also retries
+   up to 3 times.
 
-Canvas documentation: one yellow overview sticky (top-left, 167 words) and
+Canvas documentation: one yellow overview sticky (top-left, 186 words) and
 three white section stickies (15–16 words each) grouping configure / fetch and
 match / alert, per n8n's sticky-note guidelines for workflows with 4+ nodes.
 
@@ -100,7 +112,12 @@ match / alert, per n8n's sticky-note guidelines for workflows with 4+ nodes.
 - Deduplication remembers the matched keyword *set*, not page content: if the
   same keyword stays present while surrounding text changes, no new alert is
   sent until the cooldown expires.
+- Keywords are comma-separated (newlines and semicolons also work), so a
+  single keyword cannot itself contain a comma, semicolon, or newline.
 - Static data persists only for production runs of a published workflow.
+  Deduplication state for an alert is saved only after Telegram accepts the
+  message; a failed send leaves the match unmarked so the next scheduled
+  run alerts again instead of the alert being lost for the cooldown.
 - Fetch errors (DNS, timeout, HTTP error status) fail the execution visibly;
   they do not send a Telegram message.
 
@@ -133,7 +150,7 @@ Verified 2026-12-12 against n8n's own pages:
 
 How this draft complies: descriptive node names throughout; no secrets, chat
 IDs, or account references in the JSON (Telegram credential is a name-only
-placeholder, chat ID is `REPLACE_WITH_YOUR_CHAT_ID`); overview sticky 167
+placeholder, chat ID is `REPLACE_WITH_YOUR_CHAT_ID`); overview sticky 186
 words with the required headings; three section stickies under 50 words;
 reusable logic beyond a single action (settings node, text extraction,
 keyword matching, snippet, deduplication, branching).
@@ -144,10 +161,14 @@ Validated without an n8n instance:
 
 - JSON parses; node names unique; every connection targets an existing node.
 - No token/key-shaped strings in the file; Telegram credential carries no ID.
-- Overview sticky is 167 words; section stickies are 15–16 words.
-- The Code node's JavaScript parses and was simulated with stubbed n8n
-  globals: first match alerts, unchanged match is suppressed, no-match
-  clears state, reappearance alerts again, JSON-API-shaped responses match.
+- Overview sticky is 186 words; section stickies are 15–16 words.
+- The Code nodes' JavaScript parses and was simulated with stubbed n8n
+  globals: first match alerts without writing state, a simulated failed
+  Telegram send leaves the match unmarked so the next run re-alerts, after
+  the post-send commit an unchanged match is suppressed, cooldown expiry
+  re-alerts, no-match clears state, reappearance alerts again, a source URL
+  containing `&` is HTML-escaped in the alert text, case-differing duplicate
+  keywords collapse to one, JSON-API-shaped responses match.
 
 Not tested (needs a real n8n instance before submission):
 
@@ -159,7 +180,9 @@ Not tested (needs a real n8n instance before submission):
   yellow and sections white/gray, adjust if the palette mapping differs).
 - Live fetch of a real page/feed/API and the exact HTTP output shape.
 - Real Telegram delivery with Hang's bot credential and chat ID.
-- Schedule firing and static-data deduplication across two production runs.
+- Schedule firing and static-data deduplication across two production runs,
+  including that the post-Telegram Code node can read the match node's
+  output and that a failed Telegram send really leaves state unmarked.
 - Whether a similar keyword-monitor template already exists in the library
   (guidelines ask creators to search first and fill a gap or improve on
   existing approaches) — check before submitting.

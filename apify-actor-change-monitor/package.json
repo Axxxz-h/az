@@ -8,12 +8,15 @@
     "start": "node src/main.js",
     "test": "node --test test/*.test.js"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "apify": "^3.8.0",
-    "cheerio": "^1.0.0"
+    "cheerio": "^1.0.0",
+    "undici": "7.30.5"
   },
   "optionalDependencies": {
-    "playwright": "^1.49.0"
+    "playwright": "1.66.0"
   }
 }

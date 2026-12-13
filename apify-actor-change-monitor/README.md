@@ -22,10 +22,11 @@ successful check still diffs against the last good version.
 - **Keyword filters** — track only lines containing words like `price`,
   `in stock`, or `sold out`.
 - **Optional screenshots** — PNG capture per page, stored in your
-  key-value store. Charged only when a screenshot is actually stored.
+  key-value store (latest capture per URL; no history kept). Charged only
+  when a screenshot is actually stored.
 - **Webhook alerts** — JSON summary POSTed to your endpoint when changes or
-  failures are detected (quiet runs stay quiet). Works with n8n, Make, or
-  Slack/Telegram bridges.
+  failures are detected (quiet runs stay quiet), with optional HMAC-SHA256
+  signing. Works with n8n, Make, or Slack/Telegram bridges.
 - **Schedule-friendly** — baselines persist in a named key-value store in
   your own Apify account, so Apify Schedules turn this into a hands-off
   monitor.
@@ -57,9 +58,10 @@ the cap is reached.
 | `ignoreSelectors` | Optional elements to remove before comparing |
 | `keywords` | Optional: only track lines containing these keywords |
 | `takeScreenshots` | Capture a PNG per successfully checked page |
-| `webhookUrl` | Optional webhook for change/failure notifications |
+| `webhookUrl` | Optional webhook for change/failure notifications (redirects not followed) |
+| `webhookSecret` | Optional HMAC-SHA256 signing secret for webhook deliveries |
 | `resetBaselines` | Treat this run as a fresh first run |
-| `baselineStoreName` | Key-value store holding baselines (default `change-monitor-baselines`) |
+| `baselineStoreName` | Key-value store holding baselines (default `bulk-website-change-monitor-baselines-v1`) |
 | `maxConcurrency` | Parallel checks, 1–10 (default 5) |
 
 Example input:
@@ -98,14 +100,19 @@ One dataset item per URL:
     "matchedKeywords": ["price"],
     "screenshotKey": null,
     "error": null,
-    "chargedEvents": ["page-check"]
+    "chargedEvents": []
 }
 ```
 
 Statuses: `baseline_created` (first run), `unchanged`, `changed`,
 `blocked`, `http_error`, `fetch_error`, `invalid_url`, `ssrf_blocked`,
 `selector_not_found`, `skipped_charge_limit`. Only the first three are
-charged.
+charged. Items are written to the dataset before charging (so a dataset
+failure is never billed), which means `chargedEvents` is empty in dataset
+items; the run's `chargedEventCounts` is the billing record. If your
+maximum run cost is reached mid-run, the affected change is reported but
+its baseline is deliberately not advanced, so it re-reports next run
+instead of being lost.
 
 ## How scheduling works
 
@@ -115,8 +122,14 @@ charged.
 3. Each run diffs against the stored baselines and updates them.
 4. Add a webhook to get notified only when something changes or breaks.
 
-Changing the selector or keywords starts a fresh baseline for that URL
-(the old one is left untouched under its own key).
+Changing the selector, ignore selectors, or keywords starts a fresh
+baseline for that URL (the old one is left untouched under its own key).
+
+Do not overlap schedules that monitor the same URLs with the same baseline
+store: baselines have no locking, so overlapping runs can interleave
+(last writer wins), and the store's `LAST_RUN_SUMMARY` snapshot is
+overwritten by whichever run finishes last. Use a separate
+`baselineStoreName` per schedule if you need parallel monitors.
 
 ## FAQ
 
@@ -134,8 +147,9 @@ state. Full browser rendering for checks is on the roadmap, not in v1.
 
 **Where are baselines and screenshots stored?**
 In a named key-value store in your own Apify account
-(`change-monitor-baselines` by default). Deleting that store resets all
-baselines. Screenshots can contain whatever the page shows, including
+(`bulk-website-change-monitor-baselines-v1` by default). Deleting that
+store resets all baselines. Screenshots keep only the latest capture per
+URL (overwritten each run), so storage stays bounded by your URL count. Screenshots can contain whatever the page shows, including
 personal information if you point the Actor at such pages — only monitor
 pages you have the right to access and store.
 
@@ -154,6 +168,10 @@ Use `ignoreSelectors` to remove them, a `selector` to narrow scope, or
 - No login-protected pages, no form interaction, no proxy support.
 - Diff reports cap at 200 added/removed lines per page (counts are exact).
 - Baselines store up to 256 KB of extracted text per URL.
+- Screenshot capture resolves and blocks private/reserved hosts per browser
+  request, but Chromium re-resolves DNS when connecting, so a residual
+  DNS-rebinding window remains in the optional screenshot path. (The HTTP
+  check and webhook paths pin connections to validated IPs.)
 
 ---
 

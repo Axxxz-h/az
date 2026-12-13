@@ -1,1 +1,85 @@
-{"actorInputSchemaVersion":1,"description":"URLs to monitor for content changes. Run on a schedule: the first run stores a baseline per URL, later runs report what changed. Blocked or failed checks are reported but never charged.","properties":{"baselineStoreName":{"default":"change-monitor-baselines","description":"Named key-value store in your account where baselines and screenshots persist between runs. Change only if you want separate baseline sets (e.g. per project).","editor":"textfield","title":"Baseline key-value store name","type":"string"},"ignoreSelectors":{"default":[],"description":"Elements to remove before comparing, e.g. timestamps, cookie banners, rotating promos: [\".timestamp\", \"#cookie-banner\"].","editor":"stringList","title":"Ignore CSS selectors (optional)","type":"array"},"keywords":{"default":[],"description":"Only track lines containing at least one of these keywords (case-insensitive), e.g. [\"price\", \"in stock\", \"sold out\"]. Leave empty to track all text changes.","editor":"stringList","title":"Keywords (optional)","type":"array"},"maxConcurrency":{"default":5,"description":"How many URLs to fetch in parallel (1-10). Lower is gentler on target sites.","editor":"number","maximum":10,"minimum":1,"title":"Max concurrent checks","type":"integer"},"resetBaselines":{"default":false,"description":"Ignore stored baselines and treat this run as a fresh first run for every URL.","editor":"checkbox","title":"Reset baselines","type":"boolean"},"selector":{"description":"Only monitor content inside this CSS selector, e.g. \"main\", \".pricing\", \"#changelog\". Leave empty to monitor the whole page body (navigation, header and footer are stripped automatically). Changing the selector starts a fresh baseline.","editor":"textfield","title":"CSS selector (optional)","type":"string"},"takeScreenshots":{"default":false,"description":"Capture a PNG screenshot of each successfully checked page and store it in the key-value store. Charged per screenshot actually stored ($3 per 1,000); failed screenshots are free.","editor":"checkbox","title":"Take screenshots","type":"boolean"},"urls":{"description":"Public web pages to check (maximum 100 per run). Use competitor pricing pages, policy pages, product pages, job listings, or any page whose text changes matter to you.","editor":"requestListSources","prefill":[{"url":"https://example.com"}],"title":"URLs to monitor","type":"array"},"webhookUrl":{"description":"POST a JSON summary to this URL when changes or failures are detected (no notification on quiet runs). Works with Slack/Telegram bridges, n8n, Make, or your own endpoint.","editor":"textfield","title":"Webhook URL (optional)","type":"string"}},"required":["urls"],"schemaVersion":1,"title":"Bulk Website Change Monitor input","type":"object"}
+{
+    "actorInputSchemaVersion": 1,
+    "description": "URLs to monitor for content changes. Run on a schedule: the first run stores a baseline per URL, later runs report what changed. Blocked or failed checks are reported but never charged.",
+    "properties": {
+        "baselineStoreName": {
+            "default": "bulk-website-change-monitor-baselines-v1",
+            "description": "Named key-value store in your account where baselines and screenshots persist between runs. Change only if you want separate baseline sets (e.g. per project).",
+            "editor": "textfield",
+            "title": "Baseline key-value store name",
+            "type": "string"
+        },
+        "ignoreSelectors": {
+            "default": [],
+            "description": "Elements to remove before comparing, e.g. timestamps, cookie banners, rotating promos: [\".timestamp\", \"#cookie-banner\"].",
+            "editor": "stringList",
+            "title": "Ignore CSS selectors (optional)",
+            "type": "array"
+        },
+        "keywords": {
+            "default": [],
+            "description": "Only track lines containing at least one of these keywords (case-insensitive), e.g. [\"price\", \"in stock\", \"sold out\"]. Leave empty to track all text changes.",
+            "editor": "stringList",
+            "title": "Keywords (optional)",
+            "type": "array"
+        },
+        "maxConcurrency": {
+            "default": 5,
+            "description": "How many URLs to fetch in parallel (1-10). Lower is gentler on target sites.",
+            "editor": "number",
+            "maximum": 10,
+            "minimum": 1,
+            "title": "Max concurrent checks",
+            "type": "integer"
+        },
+        "resetBaselines": {
+            "default": false,
+            "description": "Ignore stored baselines and treat this run as a fresh first run for every URL.",
+            "editor": "checkbox",
+            "title": "Reset baselines",
+            "type": "boolean"
+        },
+        "selector": {
+            "description": "Only monitor content inside this CSS selector, e.g. \"main\", \".pricing\", \"#changelog\". Leave empty to monitor the whole page body (navigation, header and footer are stripped automatically). Changing the selector starts a fresh baseline.",
+            "editor": "textfield",
+            "title": "CSS selector (optional)",
+            "type": "string"
+        },
+        "takeScreenshots": {
+            "default": false,
+            "description": "Capture a PNG screenshot of each successfully checked page and store it in the key-value store (latest capture per URL overwrites the previous one; no history is kept). Charged per screenshot actually stored ($3 per 1,000); failed screenshots are free.",
+            "editor": "checkbox",
+            "title": "Take screenshots",
+            "type": "boolean"
+        },
+        "urls": {
+            "description": "Public web pages to check (maximum 100 per run). Use competitor pricing pages, policy pages, product pages, job listings, or any page whose text changes matter to you.",
+            "editor": "requestListSources",
+            "prefill": [
+                {
+                    "url": "https://example.com"
+                }
+            ],
+            "title": "URLs to monitor",
+            "type": "array"
+        },
+        "webhookUrl": {
+            "description": "POST a JSON summary to this URL when changes or failures are detected (no notification on quiet runs). Redirects are not followed \u2014 use the final endpoint URL. Works with Slack/Telegram bridges, n8n, Make, or your own endpoint.",
+            "editor": "textfield",
+            "title": "Webhook URL (optional)",
+            "type": "string"
+        },
+        "webhookSecret": {
+            "description": "Optional HMAC-SHA256 signing secret for webhook deliveries. When set, requests carry x-webhook-timestamp and x-webhook-signature (sha256=<HMAC of \"<timestamp>.<body>\">) headers so your endpoint can verify authenticity. Use a dedicated random secret, not a password you reuse elsewhere.",
+            "editor": "textfield",
+            "title": "Webhook signing secret (optional)",
+            "type": "string"
+        }
+    },
+    "required": [
+        "urls"
+    ],
+    "schemaVersion": 1,
+    "title": "Bulk Website Change Monitor input",
+    "type": "object"
+}

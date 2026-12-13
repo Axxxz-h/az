@@ -1,16 +1,40 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fetchPage } from './fetchPage.js';
-import { htmlToMarkdown, normalizePlainText } from './extract.js';
+import { EXTRACTOR_VERSION, htmlToMarkdown, normalizePlainText } from './extract.js';
 import { contentHash, diffLines } from './diff.js';
 import { PRICING } from './pricing.js';
 
 export const MAX_URLS_PER_RUN = 100;
 const MAX_BASELINE_BYTES = 256 * 1024;
 
-/** Baseline identity: URL + extraction config, so changing selector/keywords starts a fresh baseline. */
-export function baselineKey(url, { selector = null, keywords = [] } = {}) {
-    const fingerprint = JSON.stringify({ url, selector, keywords: [...keywords].sort() });
+/**
+ * Baseline identity: URL + full extraction config + extractor version, so
+ * changing selector, ignore selectors, or keywords (or upgrading the
+ * extractor) starts a fresh baseline instead of diffing incompatible text.
+ */
+export function baselineKey(url, {
+    selector = null,
+    ignoreSelectors = [],
+    keywords = [],
+    extractorVersion = EXTRACTOR_VERSION,
+} = {}) {
+    const fingerprint = JSON.stringify({
+        url,
+        selector,
+        ignoreSelectors: [...ignoreSelectors].sort(),
+        keywords: [...keywords].sort(),
+        extractorVersion,
+    });
     return `baseline-${createHash('sha256').update(fingerprint).digest('hex')}`;
+}
+
+/** Truncate to at most maxBytes of UTF-8 (never splits a code point). */
+export function truncateToBytes(text, maxBytes) {
+    const buf = Buffer.from(text, 'utf8');
+    if (buf.length <= maxBytes) return { text, truncated: false };
+    // toString replaces a split trailing sequence with U+FFFD; drop it.
+    const sliced = buf.subarray(0, maxBytes).toString('utf8').replace(/�$/, '');
+    return { text: sliced, truncated: true };
 }
 
 /**
@@ -22,12 +46,25 @@ export function baselineKey(url, { selector = null, keywords = [] } = {}) {
  *  - charge(eventName, idempotencyKey) -> { chargedCount, eventChargeLimitReached }
  *  - pushItem(item)
  *  - takeScreenshot(url) -> { key } | { error }   (optional)
+ *  - runId: stable id for this run (idempotency keys); generated if absent
  *  - fetchImpl / allowPrivate: test hooks
  *
- * Charging policy (the product promise): a page-check event is charged
- * only after a successful fetch + extraction + dataset push. Blocked,
- * errored, invalid, or SSRF-rejected URLs are reported but never charged.
- * Screenshots are charged only after the image is stored.
+ * Ordering guarantee (billing/baseline safety): for a successful check the
+ * dataset item is pushed first, then the page-check event is charged, and
+ * only then is the baseline advanced. Consequences:
+ *  - push failure: no charge, baseline untouched, failure surfaced on the
+ *    item (pushError) and in summary.pushFailures — never swallowed.
+ *  - charge limit reached: baseline NOT advanced, so the change re-reports
+ *    next run. We undercharge rather than lose a change.
+ *  - charge throws: baseline NOT advanced, error surfaced (chargeError).
+ * Blocked, errored, invalid, or SSRF-rejected URLs are reported but never
+ * charged, and their baselines are preserved. Screenshots are charged only
+ * after the image is stored and the check charge succeeded.
+ *
+ * Note: because push precedes charge, the pushed dataset item's
+ * chargedEvents is still empty; the in-memory summary item (and webhook)
+ * carries the final chargedEvents. Verify billing via the run's
+ * chargedEventCounts, not the dataset field.
  */
 export async function runMonitor(input, deps) {
     const {
@@ -40,6 +77,7 @@ export async function runMonitor(input, deps) {
         maxConcurrency = 5,
     } = input;
     const { store, charge, pushItem, takeScreenshot = null, log = console } = deps;
+    const runId = deps.runId || input.runId || randomUUID();
 
     const uniqueUrls = [...new Set(urls.map((u) => String(u).trim()).filter(Boolean))];
     const truncated = uniqueUrls.length > MAX_URLS_PER_RUN;
@@ -47,12 +85,14 @@ export async function runMonitor(input, deps) {
     if (truncated) log.warning?.(`Input had ${uniqueUrls.length} URLs; only first ${MAX_URLS_PER_RUN} checked.`);
 
     const summary = {
+        runId,
         totalUrls: queue.length,
         truncatedInput: truncated,
         baselineCreated: 0,
         unchanged: 0,
         changed: 0,
         failed: 0,
+        pushFailures: 0,
         screenshotsTaken: 0,
         chargeLimitReached: false,
         items: [],
@@ -61,12 +101,19 @@ export async function runMonitor(input, deps) {
     let cursor = 0;
     let chargeLimitReached = false;
 
+    // Run-level stable idempotency key: a retried charge call within this
+    // run reproduces the same key (no timestamp), so it cannot double-charge.
+    const idempotencyKey = (url, eventName) =>
+        `${runId}:${createHash('sha256').update(url).digest('hex').slice(0, 16)}:${eventName}`;
+
+    // Returns { item, pushed } — pushed=true when checkOne already pushed
+    // the item as part of the push -> charge -> advance-baseline sequence.
     async function checkOne(url) {
         const checkedAt = new Date().toISOString();
         const base = { url, checkedAt, chargedEvents: [] };
 
         if (chargeLimitReached) {
-            return { ...base, status: 'skipped_charge_limit', changed: false };
+            return { item: { ...base, status: 'skipped_charge_limit', changed: false }, pushed: false };
         }
 
         const fetched = await fetchPage(url, {
@@ -76,12 +123,15 @@ export async function runMonitor(input, deps) {
         if (fetched.outcome !== 'ok') {
             // Failure-not-charged: report, keep old baseline untouched.
             return {
-                ...base,
-                status: fetched.outcome,
-                finalUrl: fetched.finalUrl ?? url,
-                statusCode: fetched.statusCode ?? null,
-                error: fetched.error ?? fetched.outcome,
-                changed: false,
+                item: {
+                    ...base,
+                    status: fetched.outcome,
+                    finalUrl: fetched.finalUrl ?? url,
+                    statusCode: fetched.statusCode ?? null,
+                    error: fetched.error ?? fetched.outcome,
+                    changed: false,
+                },
+                pushed: false,
             };
         }
 
@@ -92,18 +142,21 @@ export async function runMonitor(input, deps) {
 
         if (selector && !extracted.selectorMatched) {
             return {
-                ...base,
-                status: 'selector_not_found',
-                finalUrl: fetched.finalUrl,
-                statusCode: fetched.statusCode,
-                error: `CSS selector matched nothing: ${selector}`,
-                changed: false,
+                item: {
+                    ...base,
+                    status: 'selector_not_found',
+                    finalUrl: fetched.finalUrl,
+                    statusCode: fetched.statusCode,
+                    error: `CSS selector matched nothing: ${selector}`,
+                    changed: false,
+                },
+                pushed: false,
             };
         }
 
         const markdown = extracted.markdown;
         const hash = contentHash(markdown);
-        const key = baselineKey(url, { selector, keywords });
+        const key = baselineKey(url, { selector, ignoreSelectors, keywords });
         const previous = resetBaselines ? null : await store.get(key);
 
         let status;
@@ -154,38 +207,88 @@ export async function runMonitor(input, deps) {
             }
         }
 
-        // Persist new baseline only after a successful check.
-        const baselineValue = {
-            url,
-            hash,
-            markdown: markdown.slice(0, MAX_BASELINE_BYTES),
-            markdownTruncated: markdown.length > MAX_BASELINE_BYTES,
-            checkedAt,
-            statusCode: fetched.statusCode,
-        };
-        await store.set(key, baselineValue);
-
-        // Charge last, per unit, with an idempotency key a retry reproduces.
-        const checkCharge = await charge(PRICING.pageCheck.eventName, `check-${key}-${checkedAt}`);
-        if (checkCharge?.chargedCount > 0) item.chargedEvents.push(PRICING.pageCheck.eventName);
-        if (checkCharge?.eventChargeLimitReached) chargeLimitReached = true;
-
-        if (screenshotOk && !chargeLimitReached) {
-            const shotCharge = await charge(PRICING.pageScreenshot.eventName, `shot-${key}-${checkedAt}`);
-            if (shotCharge?.chargedCount > 0) item.chargedEvents.push(PRICING.pageScreenshot.eventName);
-            if (shotCharge?.eventChargeLimitReached) chargeLimitReached = true;
-            summary.screenshotsTaken += 1;
+        // 1) Push first. On failure: no charge, no baseline advance, and the
+        //    failure is surfaced instead of swallowed.
+        try {
+            await pushItem(item);
+        } catch (err) {
+            item.pushError = String(err?.message || err);
+            summary.pushFailures++;
+            log.warning?.(`pushData failed for ${url}: ${item.pushError} (not charged, baseline not advanced)`);
+            return { item, pushed: true };
         }
 
-        return item;
+        // 2) Charge the page check. Limit reached or charge error: baseline
+        //    stays put so the change re-reports next run (undercharge, never
+        //    lose a change).
+        let checkCharge;
+        try {
+            checkCharge = await charge(
+                PRICING.pageCheck.eventName,
+                idempotencyKey(url, PRICING.pageCheck.eventName),
+            );
+        } catch (err) {
+            item.chargeError = String(err?.message || err);
+            log.warning?.(`Charge failed for ${url}: ${item.chargeError} (baseline not advanced)`);
+            return { item, pushed: true };
+        }
+        if (checkCharge?.chargedCount > 0) item.chargedEvents.push(PRICING.pageCheck.eventName);
+        if (checkCharge?.eventChargeLimitReached) {
+            chargeLimitReached = true;
+            item.chargeLimitReached = true;
+            return { item, pushed: true };
+        }
+
+        // Screenshot charge after the check charge. A limit here stops the
+        // queue but does not block baseline advance: the check itself was
+        // reported and paid for.
+        if (screenshotOk) {
+            try {
+                const shotCharge = await charge(
+                    PRICING.pageScreenshot.eventName,
+                    idempotencyKey(url, PRICING.pageScreenshot.eventName),
+                );
+                if (shotCharge?.chargedCount > 0) item.chargedEvents.push(PRICING.pageScreenshot.eventName);
+                if (shotCharge?.eventChargeLimitReached) {
+                    chargeLimitReached = true;
+                    item.chargeLimitReached = true;
+                }
+                summary.screenshotsTaken += 1;
+            } catch (err) {
+                item.chargeError = String(err?.message || err);
+                log.warning?.(`Screenshot charge failed for ${url}: ${item.chargeError}`);
+            }
+        }
+
+        // 3) Only now advance the baseline.
+        const { text: baselineMarkdown, truncated: markdownTruncated } =
+            truncateToBytes(markdown, MAX_BASELINE_BYTES);
+        try {
+            await store.set(key, {
+                url,
+                hash,
+                markdown: baselineMarkdown,
+                markdownTruncated,
+                checkedAt,
+                statusCode: fetched.statusCode,
+            });
+        } catch (err) {
+            // Already reported and charged; a failed baseline write means the
+            // change may re-report next run. Surface it, don't hide it.
+            item.baselineError = String(err?.message || err);
+            log.warning?.(`Baseline write failed for ${url}: ${item.baselineError}`);
+        }
+
+        return { item, pushed: true };
     }
 
     async function worker() {
         while (cursor < queue.length) {
             const url = queue[cursor++];
             let item;
+            let pushed = false;
             try {
-                item = await checkOne(url);
+                ({ item, pushed } = await checkOne(url));
             } catch (err) {
                 item = {
                     url,
@@ -196,8 +299,17 @@ export async function runMonitor(input, deps) {
                     chargedEvents: [],
                 };
             }
-            // Every URL produces exactly one dataset item, charged or not.
-            await pushItem(item).catch((err) => log.warning?.(`pushData failed for ${url}: ${err?.message || err}`));
+            if (!pushed) {
+                // Failure/skip items are still reported, never charged. Push
+                // failures are surfaced, not swallowed.
+                try {
+                    await pushItem(item);
+                } catch (err) {
+                    item.pushError = String(err?.message || err);
+                    summary.pushFailures++;
+                    log.warning?.(`pushData failed for ${url}: ${item.pushError}`);
+                }
+            }
             summary.items.push(item);
             if (item.status === 'baseline_created') summary.baselineCreated++;
             else if (item.status === 'unchanged') summary.unchanged++;

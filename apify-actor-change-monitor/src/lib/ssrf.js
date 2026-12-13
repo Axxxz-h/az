@@ -1,14 +1,20 @@
 import { lookup } from 'node:dns/promises';
 import net from 'node:net';
+import { Agent } from 'undici';
 
 // SSRF guardrails: user-supplied URLs must never reach loopback, private,
 // link-local (incl. cloud metadata 169.254.169.254), or reserved ranges.
 // Every redirect hop is re-validated by the fetcher.
 //
-// Residual risk (documented for review): DNS is resolved here and again by
-// fetch(), so a hostile DNS server could rebind between the two lookups
-// (TOCTOU). Fully closing that requires connecting to the validated IP with
-// SNI/Host pinning; noted as a hardening item before public listing.
+// DNS TOCTOU (rebinding) is closed for HTTP fetch and webhook delivery:
+// validatePublicUrl returns the exact addresses it validated, and
+// createPinnedDispatcher() builds an undici dispatcher whose DNS lookup
+// only ever returns those addresses for the validated hostname (any other
+// hostname is resolved and re-checked against the same blocklist). The
+// connection therefore goes to a validated IP while TLS SNI / Host still
+// use the original hostname. The browser screenshot path cannot pin DNS
+// this way; it resolves and blocks private results per request, which
+// leaves a documented residual TOCTOU window inside Chromium.
 
 const BLOCKED_HOSTNAMES = new Set(['localhost', 'metadata.google.internal']);
 const BLOCKED_SUFFIXES = ['.local', '.internal', '.localhost', '.home.arpa'];
@@ -49,12 +55,45 @@ export function isPrivateOrReservedIp(ip) {
     return true; // not an IP at all -> treat as unsafe when used as one
 }
 
+function normalizeHost(hostname) {
+    return String(hostname).toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+}
+
+/**
+ * Resolve a hostname and check every answer against the blocklist.
+ * Returns { ok: true, addresses: [{ address, family }] } or { ok: false, reason }.
+ * opts.resolve is a test hook with dns.lookup(all) semantics.
+ */
+export async function resolvePublicHost(hostname, { resolve = lookup } = {}) {
+    const host = normalizeHost(hostname);
+    if (BLOCKED_HOSTNAMES.has(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) {
+        return { ok: false, reason: 'blocked_hostname' };
+    }
+    if (net.isIP(host)) {
+        if (isPrivateOrReservedIp(host)) return { ok: false, reason: 'private_ip' };
+        return { ok: true, addresses: [{ address: host, family: net.isIP(host) }] };
+    }
+    let records;
+    try {
+        records = await resolve(host, { all: true, verbatim: true });
+    } catch {
+        return { ok: false, reason: 'dns_lookup_failed' };
+    }
+    if (!records?.length || records.some((r) => isPrivateOrReservedIp(r.address))) {
+        return { ok: false, reason: 'resolves_to_private_ip' };
+    }
+    return { ok: true, addresses: records.map((r) => ({ address: r.address, family: r.family })) };
+}
+
 /**
  * Validate a user-supplied URL for fetching.
- * Returns { ok: true, url } or { ok: false, reason }.
- * opts.allowPrivate is only for local tests against a fixture server.
+ * Returns { ok: true, url, addresses } or { ok: false, reason }.
+ * `addresses` are the exact DNS answers that were validated; pass them to
+ * createPinnedDispatcher() so the connection cannot rebind to another IP.
+ * addresses is null when validation was skipped (allowPrivate test hook or
+ * resolveDns: false).
  */
-export async function validatePublicUrl(rawUrl, { allowPrivate = false, resolveDns = true } = {}) {
+export async function validatePublicUrl(rawUrl, { allowPrivate = false, resolveDns = true, resolve } = {}) {
     let url;
     try {
         url = new URL(rawUrl);
@@ -67,24 +106,72 @@ export async function validatePublicUrl(rawUrl, { allowPrivate = false, resolveD
     if (url.username || url.password) {
         return { ok: false, reason: 'credentials_in_url' };
     }
-    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (!allowPrivate) {
+    if (allowPrivate) return { ok: true, url, addresses: null };
+    const host = normalizeHost(url.hostname);
+    if (!resolveDns) {
+        // Still enforce hostname/IP literal rules without DNS.
         if (BLOCKED_HOSTNAMES.has(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) {
             return { ok: false, reason: 'blocked_hostname' };
         }
-        if (net.isIP(host)) {
-            if (isPrivateOrReservedIp(host)) return { ok: false, reason: 'private_ip' };
-        } else if (resolveDns) {
-            let records;
-            try {
-                records = await lookup(host, { all: true, verbatim: true });
-            } catch {
-                return { ok: false, reason: 'dns_lookup_failed' };
-            }
-            if (!records.length || records.some((r) => isPrivateOrReservedIp(r.address))) {
-                return { ok: false, reason: 'resolves_to_private_ip' };
-            }
-        }
+        if (net.isIP(host) && isPrivateOrReservedIp(host)) return { ok: false, reason: 'private_ip' };
+        return { ok: true, url, addresses: null };
     }
-    return { ok: true, url };
+    const resolved = await resolvePublicHost(host, { resolve });
+    if (!resolved.ok) return resolved;
+    return { ok: true, url, addresses: resolved.addresses };
+}
+
+/**
+ * Build a dns.lookup-compatible function that pins `pinnedHostname` to the
+ * previously validated `pinnedAddresses`. Any other hostname (should not
+ * happen for a single-host dispatcher, but defense in depth) is resolved
+ * fresh and rejected if any answer is private/reserved.
+ */
+export function createPinnedLookup(pinnedHostname, pinnedAddresses, { resolve = lookup } = {}) {
+    const pinnedHost = normalizeHost(pinnedHostname);
+    return (hostname, options, callback) => {
+        if (typeof options === 'function') {
+            callback = options;
+            options = {};
+        }
+        const done = (addresses) => {
+            if (options?.all) {
+                callback(null, addresses.map((a) => ({ address: a.address, family: a.family })));
+            } else {
+                callback(null, addresses[0].address, addresses[0].family);
+            }
+        };
+        const fail = (message) => {
+            const err = new Error(message);
+            err.code = 'ESSRF_BLOCKED';
+            callback(err);
+        };
+        const host = normalizeHost(hostname);
+        if (host === pinnedHost) {
+            if (!pinnedAddresses?.length) return fail(`no validated addresses pinned for ${host}`);
+            // Re-check pinned answers too, in case a caller passes junk.
+            if (pinnedAddresses.some((a) => isPrivateOrReservedIp(a.address))) {
+                return fail(`pinned address for ${host} is private/reserved`);
+            }
+            return done(pinnedAddresses);
+        }
+        if (net.isIP(host)) {
+            if (isPrivateOrReservedIp(host)) return fail(`private/reserved IP ${host}`);
+            return done([{ address: host, family: net.isIP(host) }]);
+        }
+        resolvePublicHost(host, { resolve }).then(
+            (resolved) => (resolved.ok ? done(resolved.addresses) : fail(`SSRF blocked: ${host} ${resolved.reason}`)),
+            (err) => callback(err),
+        );
+    };
+}
+
+/**
+ * Undici dispatcher that connects only to validated IPs for `hostname`.
+ * Caller must close() it after the response body is consumed.
+ */
+export function createPinnedDispatcher(hostname, addresses) {
+    return new Agent({
+        connect: { lookup: createPinnedLookup(hostname, addresses) },
+    });
 }

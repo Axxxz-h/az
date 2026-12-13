@@ -1,4 +1,5 @@
-import { validatePublicUrl } from './ssrf.js';
+import { fetch as undiciFetch } from 'undici';
+import { createPinnedDispatcher, validatePublicUrl } from './ssrf.js';
 
 export const USER_AGENT = 'BulkWebsiteChangeMonitor/0.1 (Apify Actor; website change monitoring; respects robots via user-selected URLs)';
 
@@ -9,8 +10,8 @@ const CAPTCHA_MARKERS = [
 ];
 
 /**
- * HTTP-first fetch with manual redirect handling (each hop SSRF-validated),
- * timeout, and response size cap.
+ * HTTP-first fetch with manual redirect handling (each hop SSRF-validated
+ * and DNS-pinned to the validated addresses), timeout, and size cap.
  *
  * Returns one of:
  *  { outcome: 'ok', statusCode, finalUrl, contentType, body }
@@ -23,7 +24,7 @@ export async function fetchPage(rawUrl, {
     maxBytes = 2 * 1024 * 1024,
     maxRedirects = 5,
     allowPrivate = false,
-    fetchImpl = fetch,
+    fetchImpl = undiciFetch,
 } = {}) {
     let current = rawUrl;
     for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -35,57 +36,67 @@ export async function fetchPage(rawUrl, {
             return { outcome, error: validation.reason, finalUrl: current };
         }
         const url = validation.url;
-        let response;
+        // Pin the connection to the validated IPs (no DNS rebinding between
+        // validation and connect). Null only for the allowPrivate test hook.
+        const dispatcher = validation.addresses?.length
+            ? createPinnedDispatcher(url.hostname, validation.addresses)
+            : undefined;
         try {
-            response = await fetchImpl(url, {
-                method: 'GET',
-                redirect: 'manual',
-                signal: AbortSignal.timeout(timeoutMs),
-                headers: {
-                    'user-agent': USER_AGENT,
-                    accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
-                    'accept-language': 'en;q=0.9,*;q=0.5',
-                },
-            });
-        } catch (err) {
-            return { outcome: 'fetch_error', error: String(err?.cause?.code || err?.name || err), finalUrl: url.href };
-        }
-
-        if ([301, 302, 303, 307, 308].includes(response.status)) {
-            const location = response.headers.get('location');
-            await response.body?.cancel().catch(() => {});
-            if (!location) {
-                return { outcome: 'http_error', statusCode: response.status, error: 'redirect_without_location', finalUrl: url.href };
+            let response;
+            try {
+                response = await fetchImpl(url, {
+                    method: 'GET',
+                    redirect: 'manual',
+                    signal: AbortSignal.timeout(timeoutMs),
+                    dispatcher,
+                    headers: {
+                        'user-agent': USER_AGENT,
+                        accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
+                        'accept-language': 'en;q=0.9,*;q=0.5',
+                    },
+                });
+            } catch (err) {
+                return { outcome: 'fetch_error', error: String(err?.cause?.code || err?.name || err), finalUrl: url.href };
             }
-            if (hop === maxRedirects) {
-                return { outcome: 'http_error', statusCode: response.status, error: 'too_many_redirects', finalUrl: url.href };
+
+            if ([301, 302, 303, 307, 308].includes(response.status)) {
+                const location = response.headers.get('location');
+                await response.body?.cancel().catch(() => {});
+                if (!location) {
+                    return { outcome: 'http_error', statusCode: response.status, error: 'redirect_without_location', finalUrl: url.href };
+                }
+                if (hop === maxRedirects) {
+                    return { outcome: 'http_error', statusCode: response.status, error: 'too_many_redirects', finalUrl: url.href };
+                }
+                current = new URL(location, url).href;
+                continue;
             }
-            current = new URL(location, url).href;
-            continue;
-        }
 
-        const statusCode = response.status;
-        if (BLOCKED_STATUSES.has(statusCode)) {
-            await response.body?.cancel().catch(() => {});
-            return { outcome: 'blocked', statusCode, error: `http_${statusCode}`, finalUrl: url.href };
-        }
-        if (statusCode < 200 || statusCode >= 300) {
-            await response.body?.cancel().catch(() => {});
-            return { outcome: 'http_error', statusCode, error: `http_${statusCode}`, finalUrl: url.href };
-        }
+            const statusCode = response.status;
+            if (BLOCKED_STATUSES.has(statusCode)) {
+                await response.body?.cancel().catch(() => {});
+                return { outcome: 'blocked', statusCode, error: `http_${statusCode}`, finalUrl: url.href };
+            }
+            if (statusCode < 200 || statusCode >= 300) {
+                await response.body?.cancel().catch(() => {});
+                return { outcome: 'http_error', statusCode, error: `http_${statusCode}`, finalUrl: url.href };
+            }
 
-        const contentType = response.headers.get('content-type') || '';
-        let body;
-        try {
-            body = await readBodyCapped(response, maxBytes);
-        } catch (err) {
-            return { outcome: 'fetch_error', statusCode, error: String(err?.message || err), finalUrl: url.href };
+            const contentType = response.headers.get('content-type') || '';
+            let body;
+            try {
+                body = await readBodyCapped(response, maxBytes);
+            } catch (err) {
+                return { outcome: 'fetch_error', statusCode, error: String(err?.message || err), finalUrl: url.href };
+            }
+            const lower = body.slice(0, 20000).toLowerCase();
+            if (CAPTCHA_MARKERS.some((m) => lower.includes(m))) {
+                return { outcome: 'blocked', statusCode, error: 'captcha_or_bot_challenge', finalUrl: url.href };
+            }
+            return { outcome: 'ok', statusCode, finalUrl: url.href, contentType, body };
+        } finally {
+            await dispatcher?.close().catch(() => {});
         }
-        const lower = body.slice(0, 20000).toLowerCase();
-        if (CAPTCHA_MARKERS.some((m) => lower.includes(m))) {
-            return { outcome: 'blocked', statusCode, error: 'captcha_or_bot_challenge', finalUrl: url.href };
-        }
-        return { outcome: 'ok', statusCode, finalUrl: url.href, contentType, body };
     }
     return { outcome: 'http_error', error: 'too_many_redirects', finalUrl: current };
 }

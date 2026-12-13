@@ -1,5 +1,10 @@
 import * as cheerio from 'cheerio';
 
+// Bump whenever extraction output changes for the same HTML, so stored
+// baselines from older extractor versions are not diffed against new-format
+// text (baselineKey includes this version; old baselines are orphaned).
+export const EXTRACTOR_VERSION = 'extract-v1';
+
 const STRIP_TAGS = 'script, style, noscript, svg, iframe, canvas, video, audio, form, button, input, select, textarea, nav, footer, header, aside';
 
 /**

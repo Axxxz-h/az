@@ -4,7 +4,7 @@
 
 Monitor competitor pricing, terms & policy pages, product availability, documentation, changelogs, and job listings. Each run fetches your URLs, extracts clean Markdown text, and diffs it against the baseline from the previous run. You get the **actual added and removed lines** — `Pro plan $20/month` → `Pro plan $24/month` — not a vague "page changed" flag.
 
-> **Failed checks are never charged.** Blocked, timed out, errored, or selector-matched-nothing URLs are reported with a clear status and cost **$0**. Your previous baseline is kept, so the next successful check still diffs against the last good version.
+> **Failed checks are never charged per page.** Blocked, timed out, errored, or selector-matched-nothing URLs are reported with a clear status and add **$0** in page-check fees — the only charge on such a run is the flat **$0.00005 Actor start fee** (once per run, see Pricing). Your previous baseline is kept, so the next successful check still diffs against the last good version.
 
 ## Why this monitor
 
@@ -17,7 +17,7 @@ Monitor competitor pricing, terms & policy pages, product availability, document
 | **Screenshots** | Optional PNG per page in your key-value store, charged only when actually stored |
 | **Webhook alerts** | JSON summary POSTed only on change/failure, optional HMAC-SHA256 signing — works with n8n, Make, Slack/Telegram bridges |
 | **Schedule-friendly** | Baselines persist in your own Apify account; Apify Schedules make it hands-off |
-| **Honest fetching** | HTTP-first, descriptive user agent, no proxy rotation, no CAPTCHA bypass — blocked sites are reported as `blocked`, free |
+| **Honest fetching** | HTTP-first, descriptive user agent, no proxy rotation, no CAPTCHA bypass — blocked sites are reported as `blocked` with no page-check charge |
 
 ## See the output
 
@@ -40,7 +40,7 @@ One dataset item per URL:
 }
 ```
 
-Statuses: `baseline_created` (first run), `unchanged`, `changed` — these three are charged. `blocked`, `http_error`, `fetch_error`, `invalid_url`, `ssrf_blocked`, `selector_not_found`, `skipped_charge_limit` — **free**.
+Statuses: `baseline_created` (first run), `unchanged`, `changed` — these three are charged per page. `blocked`, `http_error`, `fetch_error`, `invalid_url`, `ssrf_blocked`, `selector_not_found`, `skipped_charge_limit` — **no page-check charge** (only the $0.00005 per-run Actor start fee applies).
 
 Diff line lists are capped at 200 added / 200 removed lines per page; `addedCount`/`removedCount` give exact totals and `diffTruncated` flags capping. Items are written to the dataset before charging (so a dataset failure is never billed), which means `chargedEvents` is empty in dataset items; the run's `chargedEventCounts` is the billing record. If your maximum run cost is hit mid-run, the change is reported but its baseline is deliberately held back, so it re-reports next run instead of being lost.
 
@@ -48,12 +48,13 @@ Diff line lists are capped at 200 added / 200 removed lines per page; `addedCoun
 
 | Event | Price | Charged when |
 |---|---|---|
+| Actor start | **$0.00005 per run** | Once per Actor run, regardless of how many URLs are checked or whether they succeed |
 | Page check | **$1 per 1,000 checks** | A URL is successfully fetched and checked, including the first `baseline_created` run and `unchanged` results |
 | Page screenshot | **$3 per 1,000 screenshots** | A screenshot is captured and stored, in addition to the page-check charge |
 
-With screenshots on, a successful page costs **$4 per 1,000 pages** in Actor events. Failed checks cost **$0**.
+With screenshots on, a successful page costs **$4 per 1,000 pages** in Actor events, plus the $0.00005 Actor start fee once per run. Failed checks add **$0** beyond that start fee.
 
-**Example:** monitoring 100 pages once a day ≈ 3,000 checks/month ≈ **$3/month**, or ~**$12/month** with a screenshot of every page. Apify platform usage under your plan is billed separately. Set a maximum run cost for a hard spending cap — the Actor stops cleanly when it is reached.
+**Example:** monitoring 100 pages once a day ≈ 3,000 checks/month ≈ **$3/month**, or ~**$12/month** with a screenshot of every page — plus Actor start fees of 30 runs × $0.00005 ≈ **$0.0015/month**. Apify platform usage under your plan is billed separately. Set a maximum run cost for a hard spending cap — the Actor stops cleanly when it is reached.
 
 ## Quick start
 
@@ -93,16 +94,16 @@ Changing the selector, ignore selectors, or keywords starts a fresh baseline for
 ## FAQ
 
 **Why is an `unchanged` result charged?**
-The check still ran: the page was fetched, extracted, and compared to confirm nothing changed. The first `baseline_created` run is charged the same way. Only failed checks are free.
+The check still ran: the page was fetched, extracted, and compared to confirm nothing changed. The first `baseline_created` run is charged the same way. Failed checks carry no page-check charge; every run additionally carries the flat $0.00005 Actor start fee.
 
 **What if my CSS selector matches nothing?**
-Reported as `selector_not_found`, not charged, baseline preserved. Fix the selector and the next successful check diffs against the last good baseline.
+Reported as `selector_not_found`, no page-check charge, baseline preserved. Fix the selector and the next successful check diffs against the last good baseline.
 
 **What happens if webhook delivery fails?**
 One attempt, no automatic retry; failures (including 3xx redirects, which are not followed) are logged as run warnings, and dataset items remain your record. Baselines normally advance before the webhook is sent, so the same change will not re-notify next run. A page that changes again, or a URL that keeps failing, triggers a new webhook.
 
 **Why was a page reported as `blocked`?**
-The site returned 401/403/407/429/451 or a bot challenge. This Actor uses no proxies or CAPTCHA solving, by design. Not charged, baseline preserved. Sites that consistently block datacenter traffic cannot be monitored with this Actor.
+The site returned 401/403/407/429/451 or a bot challenge. This Actor uses no proxies or CAPTCHA solving, by design. No page-check charge, baseline preserved. Sites that consistently block datacenter traffic cannot be monitored with this Actor.
 
 **Does it render JavaScript?**
 Checks are HTTP-first and read server-rendered HTML. Fully client-rendered pages may extract little text — use a selector on server-rendered parts, or screenshots for the visual state. Full browser rendering for checks is on the roadmap, not in v1.

@@ -5,11 +5,13 @@ charged" actually true on the platform.
 
 ## Before first build
 
-- [ ] **Verify the base-image tag exists**: `apify/actor-node-playwright-chrome:20-1.66.0`
+- [ ] **Verify the base-image tag exists**: `apify/actor-node-playwright-chrome:22-1.66.0`
       on Docker Hub. The tag encodes the Playwright version and must match the
       exact `playwright` version in `package.json` (currently `1.66.0`).
-      If the tag does not exist, pick the newest `20-<version>` tag that does
-      and set `package.json` + lockfile to that exact Playwright version.
+      The prefix is the Node major version (22 satisfies `engines.node >=20`);
+      note `20-1.66.0` does not exist on Docker Hub. If the tag does not
+      exist, pick an existing `<node-major>-<version>` tag and set
+      `package.json` + lockfile to that exact Playwright version.
       Bump image tag and npm version together, always.
 - [ ] Confirm default memory stays **1024 MB** (`.actor/actor.json`):
       HTTP checks are light, but screenshot captures share one Chromium

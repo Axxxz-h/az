@@ -272,6 +272,39 @@ test('ordering: charge limit -> baseline not advanced, change re-reports next ru
     }
 });
 
+test('ordering: charged but limit reached -> baseline advances, no re-charge next run', async () => {
+    let body = '<body><p>Price $10</p></body>';
+    const { server, url } = await fixtureServer(() => body);
+    try {
+        const store = memoryStore();
+        const okDeps = {
+            store, allowPrivate: true, runId: 'run-ok2',
+            charge: async () => ({ chargedCount: 1, eventChargeLimitReached: false }),
+            pushItem: async () => {}, log: {},
+        };
+        await runMonitor({ urls: [url] }, okDeps); // baseline $10
+
+        body = '<body><p>Price $12</p></body>';
+        const limited = await runMonitor({ urls: [url] }, {
+            ...okDeps,
+            runId: 'run-charged-limited',
+            // This check was paid for, and it also exhausted the budget.
+            charge: async () => ({ chargedCount: 1, eventChargeLimitReached: true }),
+        });
+        assert.equal(limited.items[0].status, 'changed');
+        assert.equal(limited.items[0].chargeLimitReached, true);
+        assert.equal(limited.chargeLimitReached, true);
+        assert.deepEqual(limited.items[0].chargedEvents, ['page-check']);
+
+        // Baseline advanced to $12: the paid-for change does not re-report
+        // (and cannot be charged again) on the next run.
+        const again = await runMonitor({ urls: [url] }, { ...okDeps, runId: 'run-after-limited' });
+        assert.equal(again.items[0].status, 'unchanged');
+    } finally {
+        server.close();
+    }
+});
+
 test('ordering: charge throws -> baseline not advanced, error surfaced', async () => {
     const { server, url } = await fixtureServer(() => '<body><p>Hello</p></body>');
     try {

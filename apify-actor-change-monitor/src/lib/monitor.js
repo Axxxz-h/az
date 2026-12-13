@@ -218,9 +218,12 @@ export async function runMonitor(input, deps) {
             return { item, pushed: true };
         }
 
-        // 2) Charge the page check. Limit reached or charge error: baseline
-        //    stays put so the change re-reports next run (undercharge, never
-        //    lose a change).
+        // 2) Charge the page check. Charge error, or limit reached with
+        //    nothing charged: baseline stays put so the change re-reports
+        //    next run (undercharge, never lose a change). But if the check
+        //    WAS charged and the limit was also reached, the report is paid
+        //    for: advance the baseline (below) and stop the queue, instead
+        //    of re-reporting and re-charging the same change next run.
         let checkCharge;
         try {
             checkCharge = await charge(
@@ -233,16 +236,20 @@ export async function runMonitor(input, deps) {
             return { item, pushed: true };
         }
         if (checkCharge?.chargedCount > 0) item.chargedEvents.push(PRICING.pageCheck.eventName);
-        if (checkCharge?.eventChargeLimitReached) {
+        const checkLimitReached = Boolean(checkCharge?.eventChargeLimitReached);
+        if (checkLimitReached) {
             chargeLimitReached = true;
             item.chargeLimitReached = true;
-            return { item, pushed: true };
+            if (!(checkCharge?.chargedCount > 0)) {
+                return { item, pushed: true };
+            }
         }
 
         // Screenshot charge after the check charge. A limit here stops the
         // queue but does not block baseline advance: the check itself was
-        // reported and paid for.
-        if (screenshotOk) {
+        // reported and paid for. Skipped when the check already hit the
+        // limit: no further charges this run.
+        if (screenshotOk && !checkLimitReached) {
             try {
                 const shotCharge = await charge(
                     PRICING.pageScreenshot.eventName,

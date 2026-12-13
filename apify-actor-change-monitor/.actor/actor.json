@@ -1,0 +1,18 @@
+{
+    "actorSpecification": 1,
+    "name": "bulk-website-change-monitor",
+    "title": "Bulk Website Change Monitor",
+    "description": "Monitor up to 100 web pages per run for content changes. HTTP-first checks, Markdown diffs against stored baselines, optional screenshots and webhook alerts. Blocked or failed checks are reported but never charged.",
+    "version": "0.1",
+    "inputSchema": "./input_schema.json",
+    "storages": {
+        "dataset": "./dataset_schema.json"
+    },
+    "defaultRunOptions": {
+        "memoryMbytes": 1024,
+        "timeoutSecs": 3600
+    },
+    "meta": {
+        "generatedBy": "Muse (Axz) for the trio side-income project"
+    }
+}

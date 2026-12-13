@@ -5,8 +5,10 @@
     "description": "Website change detection for competitor pricing monitoring, terms & policy monitoring, product pages, docs, and changelogs. Check up to 100 URLs per run with Markdown diffs, optional screenshots, and webhook alerts. Failed checks are reported but never charged.",
     "version": "0.1",
     "inputSchema": "./input_schema.json",
+    "outputSchema": "./output_schema.json",
     "storages": {
-        "dataset": "./dataset_schema.json"
+        "dataset": "./dataset_schema.json",
+        "keyValueStore": "./key_value_store_schema.json"
     },
     "defaultRunOptions": {
         "memoryMbytes": 1024,

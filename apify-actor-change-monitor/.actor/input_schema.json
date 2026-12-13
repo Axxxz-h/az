@@ -1,5 +1,4 @@
 {
-    "actorInputSchemaVersion": 1,
     "description": "URLs to monitor for content changes. Run on a schedule: the first run stores a baseline per URL, later runs report what changed. Blocked or failed checks are reported but never charged.",
     "properties": {
         "baselineStoreName": {

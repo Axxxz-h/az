@@ -2,12 +2,24 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { diffLines, contentHash } from '../src/lib/diff.js';
 import { htmlToMarkdown, normalizePlainText } from '../src/lib/extract.js';
 import { createPinnedDispatcher, createPinnedLookup, isPrivateOrReservedIp, validatePublicUrl } from '../src/lib/ssrf.js';
 import { runMonitor, baselineKey, truncateToBytes } from '../src/lib/monitor.js';
 import { screenshotKeyFor } from '../src/lib/screenshot.js';
 import { sendWebhook } from '../src/lib/webhook.js';
+import { PRICING } from '../src/lib/pricing.js';
+
+test('pricing: launch prices stay in sync with pay_per_event.json', () => {
+    assert.equal(PRICING.pageCheck.priceUsd, 0.001); // $1 per 1,000 checks
+    assert.equal(PRICING.pageScreenshot.priceUsd, 0.003); // $3 per 1,000 screenshots
+    assert.equal(PRICING.aiChangeSummary.priceUsd, 0.005); // phase 2, reserved
+    const events = JSON.parse(readFileSync(new URL('../.actor/pay_per_event.json', import.meta.url), 'utf8'));
+    const byName = Object.fromEntries(events.flatMap((entry) => Object.entries(entry)));
+    assert.equal(byName[PRICING.pageCheck.eventName].eventPriceUsd, PRICING.pageCheck.priceUsd);
+    assert.equal(byName[PRICING.pageScreenshot.eventName].eventPriceUsd, PRICING.pageScreenshot.priceUsd);
+});
 
 test('diff: identical text is unchanged', () => {
     const d = diffLines('a\nb', 'a\nb');

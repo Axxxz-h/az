@@ -3,8 +3,8 @@ import { fetch as undiciFetch } from 'undici';
 import { createPinnedDispatcher, validatePublicUrl } from './ssrf.js';
 
 /**
- * POST a JSON run summary to the user's webhook when changes or failures
- * were detected (quiet runs stay quiet, to avoid webhook spam on schedules).
+ * POST a JSON run summary to the user's webhook only when changes or
+ * failures were detected (avoids webhook spam on schedules).
  *
  * Delivery rules:
  *  - URL is SSRF-validated and the connection is DNS-pinned to the
@@ -16,7 +16,8 @@ import { createPinnedDispatcher, validatePublicUrl } from './ssrf.js';
  *    `x-webhook-signature: sha256=<hex HMAC of "<timestamp>.<body>">`.
  *    Receivers should verify the signature and reject stale timestamps.
  *
- * Returns { skipped: true } for quiet runs, { delivered: true, statusCode }
+ * Returns { skipped: true } when nothing changed or failed,
+ * { delivered: true, statusCode }
  * on 2xx; throws on validation failure, 3xx, or >= 400.
  * opts.fetchImpl / opts.allowPrivate are test hooks.
  */

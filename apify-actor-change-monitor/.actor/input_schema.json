@@ -47,7 +47,7 @@
         },
         "takeScreenshots": {
             "default": false,
-            "description": "Capture a PNG screenshot of each successfully checked page and store it in the key-value store (latest capture per URL overwrites the previous one; no history is kept). Charged per screenshot actually stored ($3 per 1,000); failed screenshots are free.",
+            "description": "Capture a PNG screenshot of each successfully checked page and store it in the key-value store (latest capture per URL overwrites the previous one; no history is kept). Charged per screenshot actually stored ($3 per 1,000, in addition to the $1 per 1,000 page check); failed screenshots are free.",
             "editor": "checkbox",
             "title": "Take screenshots",
             "type": "boolean"
@@ -64,7 +64,7 @@
             "type": "array"
         },
         "webhookUrl": {
-            "description": "POST a JSON summary to this URL when changes or failures are detected (no notification on quiet runs). Redirects are not followed \u2014 use the final endpoint URL. Works with Slack/Telegram bridges, n8n, Make, or your own endpoint.",
+            "description": "POST a JSON summary to this URL only when changes or failures are detected. Redirects are not followed \u2014 use the final endpoint URL. Works with Slack/Telegram bridges, n8n, Make, or your own endpoint.",
             "editor": "textfield",
             "title": "Webhook URL (optional)",
             "type": "string"

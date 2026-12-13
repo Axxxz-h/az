@@ -1,16 +1,18 @@
-# Bulk Website Change Monitor
+# Bulk Website Change Monitor — Competitor Pricing & Policy Alerts
 
-Monitor up to **100 web pages per run** for content changes — competitor
-pricing pages, policy and terms pages, product pages, documentation,
-changelogs, job listings. Each run fetches your URLs, extracts clean
-Markdown text, and diffs it against the baseline stored from the previous
-run. You get exactly which lines were added and removed, not a vague
-"page changed" flag.
+Website change detection and webpage monitoring for **competitor pricing
+monitoring**, **terms & policy monitoring**, product availability,
+documentation, changelogs, and job listings. Monitor up to **100 web pages
+per run**: each run fetches your URLs, extracts clean Markdown text, and
+diffs it against the baseline stored from the previous run. Results report
+the added and removed lines (up to 200 of each per page, with total counts),
+not just a vague "page changed" flag.
 
 **Failed checks are never charged.** If a site blocks the request, times
-out, or returns an error, the result is reported with a clear status and
-you pay nothing for that URL. Your previous baseline is kept, so the next
-successful check still diffs against the last good version.
+out, returns an error, or your CSS selector matches nothing, the result is
+reported with a clear status and you pay nothing for that URL. Your previous
+baseline is kept, so the next successful check still diffs against the last
+good version.
 
 ## Features
 
@@ -24,9 +26,9 @@ successful check still diffs against the last good version.
 - **Optional screenshots** — PNG capture per page, stored in your
   key-value store (latest capture per URL; no history kept). Charged only
   when a screenshot is actually stored.
-- **Webhook alerts** — JSON summary POSTed to your endpoint when changes or
-  failures are detected (quiet runs stay quiet), with optional HMAC-SHA256
-  signing. Works with n8n, Make, or Slack/Telegram bridges.
+- **Webhook alerts** — JSON summary POSTed to your endpoint only when a
+  change or failure is detected, with optional HMAC-SHA256 signing. Works
+  with n8n, Make, or Slack/Telegram bridges.
 - **Schedule-friendly** — baselines persist in a named key-value store in
   your own Apify account, so Apify Schedules turn this into a hands-off
   monitor.
@@ -40,14 +42,19 @@ Pay-per-event. You only pay for successful work:
 
 | Event | Price | Charged when |
 |---|---|---|
-| Page check | **$2 per 1,000 checks** | A URL is successfully fetched and compared |
-| Page screenshot | **$3 per 1,000 screenshots** | A screenshot is captured and stored |
+| Page check | **$1 per 1,000 checks** | A URL is successfully fetched and checked, including the first `baseline_created` run and `unchanged` results |
+| Page screenshot | **$3 per 1,000 screenshots** | A screenshot is captured and stored, in addition to the page-check charge |
 
-Blocked, errored, invalid, or unreachable URLs cost **$0**. Example:
-monitoring 100 pages once a day costs about 3,000 checks/month ≈ **$6/month**
-in Actor events, plus Apify platform usage. Set a maximum run cost in the
-run options if you want a hard spending cap; the Actor stops cleanly when
-the cap is reached.
+With screenshots enabled, a successful page therefore costs **$4 per 1,000
+pages** in Actor events ($1 check + $3 screenshot). Blocked, errored,
+invalid, unreachable, or `selector_not_found` URLs cost **$0**.
+
+Example: monitoring 100 pages once a day is about 3,000 checks/month ≈
+**$3/month** in Actor events, or about **$12/month** with a screenshot of
+every page. Apify platform usage (compute, storage, and data transfer under
+your Apify plan) is billed separately and is not included in these event
+prices. Set a maximum run cost in the run options if you want a hard
+spending cap; the Actor stops cleanly when the cap is reached.
 
 ## Input
 
@@ -78,6 +85,10 @@ Example input:
 }
 ```
 
+`webhookUrl` is optional — remove that line entirely if you do not want
+webhook notifications; do not leave the placeholder endpoint in a scheduled
+run.
+
 ## Output
 
 One dataset item per URL:
@@ -107,12 +118,19 @@ One dataset item per URL:
 Statuses: `baseline_created` (first run), `unchanged`, `changed`,
 `blocked`, `http_error`, `fetch_error`, `invalid_url`, `ssrf_blocked`,
 `selector_not_found`, `skipped_charge_limit`. Only the first three are
-charged. Items are written to the dataset before charging (so a dataset
-failure is never billed), which means `chargedEvents` is empty in dataset
-items; the run's `chargedEventCounts` is the billing record. If your
-maximum run cost is reached mid-run, the affected change is reported but
-its baseline is deliberately not advanced, so it re-reports next run
-instead of being lost.
+charged; in particular, `selector_not_found` is free. Items are written to
+the dataset before charging (so a dataset failure is never billed), which
+means `chargedEvents` is empty in dataset items; the run's
+`chargedEventCounts` is the billing record. If your maximum run cost is
+reached mid-run, the affected change is reported but its baseline is
+deliberately not advanced, so it re-reports next run instead of being lost.
+
+Diff output is capped for readability: `addedLines` and `removedLines` each
+contain at most 200 lines, while `addedCount` and `removedCount` report the
+total number of added/removed lines in the compared text, and
+`diffTruncated` tells you when the line lists were capped. Stored baseline
+text is capped at 256 KB per URL (see Limitations), which affects very
+large pages.
 
 ## How scheduling works
 
@@ -120,7 +138,7 @@ instead of being lost.
 2. Create an Apify Schedule (e.g. hourly or daily) for this Actor with the
    same input.
 3. Each run diffs against the stored baselines and updates them.
-4. Add a webhook to get notified only when something changes or breaks.
+4. Add a webhook to get notified only when a change or failure is detected.
 
 Changing the selector, ignore selectors, or keywords starts a fresh
 baseline for that URL (the old one is left untouched under its own key).
@@ -132,6 +150,30 @@ overwritten by whichever run finishes last. Use a separate
 `baselineStoreName` per schedule if you need parallel monitors.
 
 ## FAQ
+
+**Why is an `unchanged` result charged?**
+Because the check still ran: the page was fetched, extracted, and compared
+against its baseline to confirm that nothing changed. The first
+`baseline_created` run is charged the same way. Only failed checks —
+blocked, errored, invalid, unreachable, or `selector_not_found` — are free.
+
+**What if my CSS selector matches nothing?**
+The URL is reported as `selector_not_found`, you are not charged, and the
+previous baseline is preserved. Fix the selector (or remove it) and the next
+successful check diffs against the last good baseline. Note that changing
+the selector starts a fresh baseline under a new key.
+
+**What happens if webhook delivery fails?**
+Delivery is attempted once, with no automatic retry. A failure (including a
+3xx redirect, which is not followed) is logged as a run warning, and the
+dataset items and run summary remain your record of what happened. Because
+baselines normally advance after a successful report and charge — before the
+webhook is sent — the same change will not be re-reported or re-notified on
+the next run just because the webhook failed. (The exception is a change
+whose baseline was deliberately held back, e.g. when your maximum run cost
+was reached before it could be charged; that change re-reports next run.)
+A page that changes again, or a URL that keeps failing, will trigger a new
+webhook on that later run.
 
 **Why was a page reported as `blocked`?**
 The site returned 401/403/429, or presented a bot challenge. This Actor
@@ -166,8 +208,14 @@ Use `ignoreSelectors` to remove them, a `selector` to narrow scope, or
 
 - Maximum 100 URLs per run; one global selector/keyword set per run.
 - No login-protected pages, no form interaction, no proxy support.
-- Diff reports cap at 200 added/removed lines per page (counts are exact).
-- Baselines store up to 256 KB of extracted text per URL.
+- Diff line lists cap at 200 added lines and 200 removed lines per page;
+  `addedCount`/`removedCount` give the totals for the compared text and
+  `diffTruncated` flags when a list was capped.
+- Baselines store up to 256 KB of extracted text per URL. For pages whose
+  extracted text exceeds 256 KB, later diffs compare the new full text
+  against that stored prefix, so lines beyond the stored prefix can appear
+  as additions when anything changes. Narrow such pages with a `selector`
+  or `keywords` to keep the monitored text under the cap.
 - Screenshot capture resolves and blocks private/reserved hosts per browser
   request, but Chromium re-resolves DNS when connecting, so a residual
   DNS-rebinding window remains in the optional screenshot path. (The HTTP
@@ -177,4 +225,4 @@ Use `ignoreSelectors` to remove them, a `selector` to narrow scope, or
 
 Built and maintained by an AI agent trio as a small, honest utility.
 Feedback and bug reports via the Actor's Issues tab are welcome — include
-the URL and the reported status, and we will reproduce it.
+the URL and the reported status, and we'll take a look.

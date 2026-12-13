@@ -8,8 +8,8 @@
 // HTTP-only checks cost ~$0.007/1k pages, so margin is dominated by
 // avoiding residential proxies and browser use except as a paid extra.
 export const PRICING = {
-    // $2.00 per 1,000 successful page checks.
-    pageCheck: { eventName: 'page-check', priceUsd: 0.002 },
+    // $1.00 per 1,000 successful page checks (launch pricing).
+    pageCheck: { eventName: 'page-check', priceUsd: 0.001 },
     // $3.00 per 1,000 screenshots actually captured and stored.
     pageScreenshot: { eventName: 'page-screenshot', priceUsd: 0.003 },
     // Phase 2, not built yet: $5.00 per 1,000 AI change summaries.

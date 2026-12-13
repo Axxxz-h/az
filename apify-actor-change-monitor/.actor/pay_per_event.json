@@ -2,14 +2,14 @@
     {
         "page-check": {
             "eventTitle": "Page check",
-            "eventDescription": "One URL successfully fetched and compared against its stored baseline. Blocked, errored, or invalid URLs are never charged.",
-            "eventPriceUsd": 0.002
+            "eventDescription": "One URL successfully fetched and checked, including the first baseline_created run and unchanged results. Blocked, errored, invalid, or selector_not_found URLs are never charged.",
+            "eventPriceUsd": 0.001
         }
     },
     {
         "page-screenshot": {
             "eventTitle": "Page screenshot",
-            "eventDescription": "One screenshot successfully captured and stored in the key-value store. Failed screenshots are never charged.",
+            "eventDescription": "One screenshot successfully captured and stored in the key-value store, charged in addition to the page check. Failed screenshots are never charged.",
             "eventPriceUsd": 0.003
         }
     }

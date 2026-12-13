@@ -18,7 +18,7 @@ charged" actually true on the platform.
 ## Monetization (pay-per-event) setup in Apify Console
 
 - [ ] Configure the two events from `.actor/pay_per_event.json`:
-      `page-check` $0.002, `page-screenshot` $0.003.
+      `page-check` $0.001, `page-screenshot` $0.003.
 - [ ] **Remove the synthetic `apify-default-dataset-item` event** if Console
       adds it. This Actor pushes one dataset item per URL including failed
       and skipped checks; if the default-dataset-item event is priced,

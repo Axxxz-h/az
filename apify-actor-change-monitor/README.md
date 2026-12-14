@@ -4,6 +4,8 @@
 
 Monitor competitor pricing, terms & policy pages, product availability, documentation, changelogs, and job listings. Each run fetches your URLs, extracts clean Markdown text, and diffs it against the baseline from the previous run. You get the **actual added and removed lines** — `Pro plan $20/month` → `Pro plan $24/month` — not a vague "page changed" flag.
 
+**Set it on an Apify Schedule** (hourly, daily, weekly) and it checks hands-off: baselines persist between runs in your own account, and the optional webhook only fires when something actually changes or fails.
+
 > **Failed checks are never charged per page.** Blocked, timed out, errored, or selector-matched-nothing URLs are reported with a clear status and add **$0** in page-check fees — the only charge on such a run is the flat **$0.00005 Actor start fee** (once per run, see Pricing). Your previous baseline is kept, so the next successful check still diffs against the last good version.
 
 ## Why this monitor
@@ -44,12 +46,20 @@ Statuses: `baseline_created` (first run), `unchanged`, `changed` — these three
 
 Diff line lists are capped at 200 added / 200 removed lines per page; `addedCount`/`removedCount` give exact totals and `diffTruncated` flags capping. Items are written to the dataset before charging (so a dataset failure is never billed), which means `chargedEvents` is empty in dataset items; the run's `chargedEventCounts` is the billing record. If your maximum run cost is hit mid-run, the change is reported but its baseline is deliberately held back, so it re-reports next run instead of being lost.
 
-| Outcome | Page-check fee | Screenshot fee | Baseline |
-|---|---|---|---|
-| `baseline_created` / `unchanged` / `changed` | $0.001 | $0.003 if stored | Updated on success |
-| `blocked` / timeout / `http_error` / `fetch_error` | $0 | $0 | Kept (last good version) |
-| `selector_not_found` / `invalid_url` / `ssrf_blocked` | $0 | $0 | Kept |
-| Any run | — | — | Actor start $0.00005 once per run |
+### What a real diff looks like
+
+Watching a competitor's pricing page, the run after a price rise reports:
+
+```diff
+- Pro plan $20/month
+- Team plan $49/month
+- Free trial: 14 days, no credit card required
++ Pro plan $24/month
++ Team plan $59/month
++ Free trial: 7 days, credit card required
+```
+
+Those exact lines land in `removedLines` / `addedLines` (and in the webhook payload), so your automation can react to *what* changed, not just *that* something changed.
 
 ## Pricing — pay only for successful work
 
@@ -62,6 +72,21 @@ Diff line lists are capped at 200 added / 200 removed lines per page; `addedCoun
 With screenshots on, a successful page costs **$4 per 1,000 pages** in Actor events, plus the $0.00005 Actor start fee once per run. Failed checks add **$0** beyond that start fee.
 
 **Example:** monitoring 100 pages once a day ≈ 3,000 checks/month ≈ **$3/month**, or ~**$12/month** with a screenshot of every page — plus Actor start fees of 30 runs × $0.00005 ≈ **$0.0015/month**. Apify platform usage under your plan is billed separately. Set a maximum run cost for a hard spending cap — the Actor stops cleanly when it is reached.
+
+### Exactly when you are charged
+
+| Outcome (`status`) | Page check | Screenshot | Actor start | Baseline |
+|---|---|---|---|---|
+| `baseline_created` (first successful check) | ✅ charged | ✅ if stored | ✅ per run | Created |
+| `unchanged` | ✅ charged | ✅ if stored | ✅ per run | Refreshed |
+| `changed` | ✅ charged | ✅ if stored | ✅ per run | Advanced to new version |
+| `blocked` (401/403/407/429/451, bot wall) | ❌ $0 | ❌ | ✅ per run | Kept — next success diffs against last good version |
+| `http_error` / `fetch_error` (5xx, timeout, DNS) | ❌ $0 | ❌ | ✅ per run | Kept |
+| `selector_not_found` (CSS selector matched nothing) | ❌ $0 | ❌ | ✅ per run | Kept |
+| `invalid_url` / `ssrf_blocked` | ❌ $0 | ❌ | ✅ per run | Untouched |
+| `skipped_charge_limit` (your max run cost hit) | ❌ $0 | ❌ | ✅ per run | Held back — change re-reports next run |
+
+Screenshots are charged only after the image is actually stored and the page check succeeded; a failed screenshot adds $0. The Actor start fee ($0.00005) applies once per run no matter what — it is the only charge a fully failed run can produce.
 
 ## Quick start
 

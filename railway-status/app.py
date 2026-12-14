@@ -1,7 +1,7 @@
 import json,os,time,urllib.request
 from datetime import datetime,timezone
 from http.server import BaseHTTPRequestHandler,HTTPServer
-CHECKS=[("axxxzhang.cv","https://axxxzhang.cv/"),("axxxzhh.cv","https://axxxzhh.cv/"),("Recorder API","https://bus.axxxzhang.cv/health"),("Apify Actor","https://apify.com/axxxz/bulk-website-change-monitor")]
+CHECKS=[("axxxzhang.cv","https://axxxzhang.cv/"),("axxxzhh.cv","https://az-production-c0aec714.up.railway.app/"),("Recorder API","https://bus.axxxzhang.cv/health"),("Apify Actor","https://apify.com/axxxz/bulk-website-change-monitor")]
 cache={"t":0,"data":None}
 def status():
     if time.time()-cache["t"]<60 and cache["data"]: return cache["data"]

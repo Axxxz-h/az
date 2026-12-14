@@ -1,6 +1,6 @@
 import json,os,time,urllib.request
 from datetime import datetime,timezone
-from http.server import BaseHTTPRequestHandler,HTTPServer
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 CHECKS=[("axxxzhang.cv","https://axxxzhang.cv/"),("axxxzhh.cv","https://az-production-c0aec714.up.railway.app/"),("Recorder API","https://bus.axxxzhang.cv/health"),("Apify Actor","https://apify.com/axxxz/bulk-website-change-monitor")]
 cache={"t":0,"data":None}
 def status():
@@ -24,4 +24,4 @@ class H(BaseHTTPRequestHandler):
             b=HTML.encode(); ct='text/html; charset=utf-8'
         self.send_response(200); self.send_header('Content-Type',ct); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
     def log_message(self,*a): pass
-HTTPServer(('0.0.0.0',int(os.environ.get('PORT',8080))),H).serve_forever()
+ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT',8080))),H).serve_forever()

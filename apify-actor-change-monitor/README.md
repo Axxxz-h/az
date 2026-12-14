@@ -44,6 +44,13 @@ Statuses: `baseline_created` (first run), `unchanged`, `changed` — these three
 
 Diff line lists are capped at 200 added / 200 removed lines per page; `addedCount`/`removedCount` give exact totals and `diffTruncated` flags capping. Items are written to the dataset before charging (so a dataset failure is never billed), which means `chargedEvents` is empty in dataset items; the run's `chargedEventCounts` is the billing record. If your maximum run cost is hit mid-run, the change is reported but its baseline is deliberately held back, so it re-reports next run instead of being lost.
 
+| Outcome | Page-check fee | Screenshot fee | Baseline |
+|---|---|---|---|
+| `baseline_created` / `unchanged` / `changed` | $0.001 | $0.003 if stored | Updated on success |
+| `blocked` / timeout / `http_error` / `fetch_error` | $0 | $0 | Kept (last good version) |
+| `selector_not_found` / `invalid_url` / `ssrf_blocked` | $0 | $0 | Kept |
+| Any run | — | — | Actor start $0.00005 once per run |
+
 ## Pricing — pay only for successful work
 
 | Event | Price | Charged when |

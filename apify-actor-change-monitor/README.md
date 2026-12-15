@@ -6,7 +6,7 @@ Monitor competitor pricing, terms & policy pages, product availability, document
 
 **Set it on an Apify Schedule** (hourly, daily, weekly) and it checks hands-off: baselines persist between runs in your own account, and the optional webhook only fires when something actually changes or fails.
 
-> **Failed checks are never charged per page.** Blocked, timed out, errored, or selector-matched-nothing URLs are reported with a clear status and add **$0** in page-check fees — the only charge on such a run is the flat **$0.00005 Actor start fee** (once per run, see Pricing). Your previous baseline is kept, so the next successful check still diffs against the last good version.
+> **Failed checks are never charged per page.** Blocked, timed out, errored, or selector-matched-nothing URLs are reported with a clear status and add **$0** in page-check fees — the only charge on such a run is the **Actor start fee** (**$0.00005 per GB of run memory**, minimum $0.00005 — **$0.0001 per run** at the current 2 GB default; see Pricing). Your previous baseline is kept, so the next successful check still diffs against the last good version.
 
 ## Why this monitor
 
@@ -46,7 +46,7 @@ One check item per URL, plus — for every successful check — a second `billin
 }
 ```
 
-Statuses: `baseline_created` (first run), `unchanged`, `changed` — these three are charged per page. `blocked`, `http_error`, `fetch_error`, `invalid_url`, `ssrf_blocked`, `selector_not_found`, `invalid_selector`, `skipped_charge_limit` — **no page-check charge** (only the $0.00005 per-run Actor start fee applies).
+Statuses: `baseline_created` (first run), `unchanged`, `changed` — these three are charged per page. `blocked`, `http_error`, `fetch_error`, `invalid_url`, `ssrf_blocked`, `selector_not_found`, `invalid_selector`, `skipped_charge_limit` — **no page-check charge** (only the Actor start fee applies: $0.00005 per GB of run memory, $0.0001 at the current 2 GB default).
 
 Diff line lists are capped at 200 added / 200 removed lines per page; `addedCount`/`removedCount` give exact totals and `diffTruncated` flags capping. Every check item states its own billing eligibility: `chargeable` is `true` only for the three successful statuses, with `chargeableReason` saying why (failed and skipped items carry `chargeable: false` and a not-charged reason); `screenshotChargeable` / `screenshotChargeableReason` do the same for the optional screenshot. Check items are written to the dataset before charging (so a dataset failure is never billed), which means `chargedEvents` is empty on the check item and `chargeable` states eligibility, not proof of payment. Proof is the `billing_receipt` item pushed right after charging: it carries the actual `chargedEvents` for that URL, plus `chargeError`, `chargeLimitReached`, `screenshotCharged`, and `baselineError` when applicable — so a charge that throws, hits your run budget, or skips the screenshot charge is visible per URL, not just in aggregate. The run's `chargedEventCounts` remains the aggregate billing record, and the run summary (`LAST_RUN_SUMMARY`, log, webhook) counts only charges that actually went through as `chargedPageChecks` and `chargedScreenshots`. If your maximum run cost is hit mid-run, the change is reported but its baseline is deliberately held back, so it re-reports next run instead of being lost.
 
@@ -69,29 +69,29 @@ Those exact lines land in `removedLines` / `addedLines` (and in the webhook payl
 
 | Event | Price | Charged when |
 |---|---|---|
-| Actor start | **$0.00005 per run** | Once per Actor run, regardless of how many URLs are checked or whether they succeed |
+| Actor start | **$0.00005 per GB of run memory** (minimum $0.00005; **$0.0001 per run** at the current 2 GB default) | Charged automatically by Apify once per GB allocated to the run (1 GB = $0.00005, 2 GB = $0.0001, 4 GB = $0.0002), regardless of how many URLs are checked or whether they succeed. Lowering run memory to 1 GB lowers this to $0.00005; raising it raises the fee proportionally |
 | Page check | **$1 per 1,000 checks** | A URL is successfully fetched and checked, including the first `baseline_created` run and `unchanged` results |
 | Page screenshot | **$3 per 1,000 screenshots** | A screenshot is captured and stored, in addition to the page-check charge |
 
-With screenshots on, a successful page costs **$4 per 1,000 pages** in Actor events, plus the $0.00005 Actor start fee once per run. Failed checks add **$0** beyond that start fee.
+With screenshots on, a successful page costs **$4 per 1,000 pages** in Actor events, plus the Actor start fee ($0.00005 per GB of run memory; $0.0001 per run at the current 2 GB default). Failed checks add **$0** beyond that start fee.
 
-**Example:** monitoring 100 pages once a day ≈ 3,000 checks/month ≈ **$3/month**, or ~**$12/month** with a screenshot of every page — plus Actor start fees of 30 runs × $0.00005 ≈ **$0.0015/month**. Apify platform usage under your plan is billed separately. Set a maximum run cost for a hard spending cap — the Actor stops cleanly when it is reached.
+**Example:** monitoring 100 pages once a day ≈ 3,000 checks/month ≈ **$3/month**, or ~**$12/month** with a screenshot of every page — plus Actor start fees of 30 runs × $0.0001 (at the current 2 GB default memory) ≈ **$0.003/month**. Apify platform usage under your plan is billed separately. Set a maximum run cost for a hard spending cap — the Actor stops cleanly when it is reached.
 
 ### Exactly when you are charged
 
 | Outcome (`status`) | Page check | Screenshot | Actor start | Baseline |
 |---|---|---|---|---|
-| `baseline_created` (first successful check) | ✅ charged | ✅ if stored | ✅ per run | Created |
-| `unchanged` | ✅ charged | ✅ if stored | ✅ per run | Refreshed |
-| `changed` | ✅ charged | ✅ if stored | ✅ per run | Advanced to new version |
-| `blocked` (401/403/407/429/451, bot wall) | ❌ $0 | ❌ | ✅ per run | Kept — next success diffs against last good version |
-| `http_error` / `fetch_error` (5xx, timeout, DNS) | ❌ $0 | ❌ | ✅ per run | Kept |
-| `selector_not_found` (CSS selector matched nothing, or plain-text response with a selector configured) | ❌ $0 | ❌ | ✅ per run | Kept |
-| `invalid_selector` (selector/ignore selector does not compile) | ❌ $0 | ❌ | ✅ per run | Kept |
-| `invalid_url` / `ssrf_blocked` | ❌ $0 | ❌ | ✅ per run | Untouched |
-| `skipped_charge_limit` (your max run cost hit) | ❌ $0 | ❌ | ✅ per run | Held back — change re-reports next run |
+| `baseline_created` (first successful check) | ✅ charged | ✅ if stored | ✅ per GB of run memory | Created |
+| `unchanged` | ✅ charged | ✅ if stored | ✅ per GB of run memory | Refreshed |
+| `changed` | ✅ charged | ✅ if stored | ✅ per GB of run memory | Advanced to new version |
+| `blocked` (401/403/407/429/451, bot wall) | ❌ $0 | ❌ | ✅ per GB of run memory | Kept — next success diffs against last good version |
+| `http_error` / `fetch_error` (5xx, timeout, DNS) | ❌ $0 | ❌ | ✅ per GB of run memory | Kept |
+| `selector_not_found` (CSS selector matched nothing, or plain-text response with a selector configured) | ❌ $0 | ❌ | ✅ per GB of run memory | Kept |
+| `invalid_selector` (selector/ignore selector does not compile) | ❌ $0 | ❌ | ✅ per GB of run memory | Kept |
+| `invalid_url` / `ssrf_blocked` | ❌ $0 | ❌ | ✅ per GB of run memory | Untouched |
+| `skipped_charge_limit` (your max run cost hit) | ❌ $0 | ❌ | ✅ per GB of run memory | Held back — change re-reports next run |
 
-Screenshots are charged only after the image is actually stored and the page check succeeded; a failed screenshot adds $0. The Actor start fee ($0.00005) applies once per run no matter what — it is the only charge a fully failed run can produce.
+Screenshots are charged only after the image is actually stored and the page check succeeded; a failed screenshot adds $0. The Actor start fee ($0.00005 per GB of run memory, minimum $0.00005; $0.0001 at the current 2 GB default) applies to every run no matter what — it is the only charge a fully failed run can produce.
 
 ## Quick start
 
@@ -137,7 +137,7 @@ Changing the effective selector, ignore selectors, or keywords for a URL — whe
 ## FAQ
 
 **Why is an `unchanged` result charged?**
-The check still ran: the page was fetched, extracted, and compared to confirm nothing changed. The first `baseline_created` run is charged the same way. Failed checks carry no page-check charge; every run additionally carries the flat $0.00005 Actor start fee.
+The check still ran: the page was fetched, extracted, and compared to confirm nothing changed. The first `baseline_created` run is charged the same way. Failed checks carry no page-check charge; every run additionally carries the Actor start fee ($0.00005 per GB of run memory; $0.0001 at the current 2 GB default).
 
 **What if my CSS selector matches nothing?**
 Reported as `selector_not_found`, no page-check charge, baseline preserved. Fix the selector and the next successful check diffs against the last good baseline.

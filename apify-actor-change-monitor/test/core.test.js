@@ -145,6 +145,12 @@ test('monitor: baseline -> unchanged -> changed; blocked not charged, baseline p
         const run1 = await runMonitor({ urls: [url] }, deps);
         assert.equal(run1.items[0].status, 'baseline_created');
         assert.equal(charges.length, 1);
+        assert.equal(run1.items[0].chargeable, true);
+        assert.match(run1.items[0].chargeableReason, /^Billable: successful check \(baseline_created\)/);
+        assert.equal(run1.items[0].screenshotChargeable, false);
+        assert.match(run1.items[0].screenshotChargeableReason, /^Not charged:/);
+        assert.equal(run1.chargedPageChecks, 1);
+        assert.equal(run1.chargedScreenshots, 0);
 
         const run2 = await runMonitor({ urls: [url] }, deps);
         assert.equal(run2.items[0].status, 'unchanged');
@@ -162,6 +168,10 @@ test('monitor: baseline -> unchanged -> changed; blocked not charged, baseline p
         const run4 = await runMonitor({ urls: [url] }, deps);
         assert.equal(run4.items[0].status, 'blocked');
         assert.equal(charges.length, 3, 'blocked check must not be charged');
+        assert.equal(run4.items[0].chargeable, false);
+        assert.match(run4.items[0].chargeableReason, /^Not charged: check failed with status "blocked"/);
+        assert.equal(run4.chargedPageChecks, 0);
+        assert.equal(run4.chargedScreenshots, 0);
 
         mode = 'ok';
         const run5 = await runMonitor({ urls: [url] }, deps);
@@ -198,6 +208,13 @@ test('monitor: screenshot charged only on success; charge limit stops queue', as
         );
         assert.deepEqual(charges, ['page-check', 'page-screenshot']);
         assert.equal(summary.items[0].screenshotKey, 'shot.png');
+        assert.equal(summary.items[0].chargeable, true);
+        assert.equal(summary.items[0].screenshotChargeable, true);
+        assert.match(summary.items[0].screenshotChargeableReason, /^Billable: screenshot captured and stored/);
+        assert.equal(summary.chargedPageChecks, 1);
+        assert.equal(summary.chargedScreenshots, 1);
+        assert.ok(summary.items.slice(1).every((i) => i.chargeable === false
+            && /charge limit was already reached/.test(i.chargeableReason)));
         assert.equal(summary.chargeLimitReached, true);
         assert.ok(summary.items.slice(1).every((i) => i.status === 'skipped_charge_limit'));
     } finally {
@@ -218,6 +235,9 @@ test('monitor: invalid and SSRF URLs reported, never charged', async () => {
     );
     assert.equal(charges.length, 0);
     assert.deepEqual(summary.items.map((i) => i.status).sort(), ['invalid_url', 'invalid_url', 'ssrf_blocked']);
+    assert.ok(summary.items.every((i) => i.chargeable === false && /^Not charged:/.test(i.chargeableReason)));
+    assert.equal(summary.chargedPageChecks, 0);
+    assert.equal(summary.chargedScreenshots, 0);
 });
 
 // --- Review-fix regression tests: ordering, keys, SSRF pinning, webhook ---
@@ -274,6 +294,12 @@ test('ordering: charge limit -> baseline not advanced, change re-reports next ru
         assert.equal(limited.items[0].status, 'changed');
         assert.equal(limited.items[0].chargeLimitReached, true);
         assert.equal(limited.chargeLimitReached, true);
+        // Eligible (successful check) but the limit stopped the actual
+        // charge: chargeable states eligibility, the summary counts only
+        // charges that went through.
+        assert.equal(limited.items[0].chargeable, true);
+        assert.equal(limited.chargedPageChecks, 0);
+        assert.equal(limited.chargedScreenshots, 0);
 
         // Baseline still holds $10, so the change reports again (not lost).
         const again = await runMonitor({ urls: [url] }, { ...okDeps, runId: 'run-again' });

@@ -40,6 +40,8 @@ export async function sendWebhook({ webhookUrl, webhookSecret = null, summary, l
         unchanged: summary.unchanged,
         baselineCreated: summary.baselineCreated,
         failed: summary.failed,
+        chargedPageChecks: summary.chargedPageChecks ?? null,
+        chargedScreenshots: summary.chargedScreenshots ?? null,
         changes: changedItems.map((i) => ({
             url: i.url,
             finalUrl: i.finalUrl,

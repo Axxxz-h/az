@@ -38,13 +38,17 @@ One dataset item per URL:
     "removedCount": 1,
     "matchedKeywords": ["price"],
     "screenshotKey": null,
-    "error": null
+    "error": null,
+    "chargeable": true,
+    "chargeableReason": "Billable: successful check (changed) is charged as one page-check event. Actual billing is recorded in the run chargedEventCounts.",
+    "screenshotChargeable": false,
+    "screenshotChargeableReason": "Not charged: no screenshot was stored."
 }
 ```
 
 Statuses: `baseline_created` (first run), `unchanged`, `changed` — these three are charged per page. `blocked`, `http_error`, `fetch_error`, `invalid_url`, `ssrf_blocked`, `selector_not_found`, `skipped_charge_limit` — **no page-check charge** (only the $0.00005 per-run Actor start fee applies).
 
-Diff line lists are capped at 200 added / 200 removed lines per page; `addedCount`/`removedCount` give exact totals and `diffTruncated` flags capping. Items are written to the dataset before charging (so a dataset failure is never billed), which means `chargedEvents` is empty in dataset items; the run's `chargedEventCounts` is the billing record. If your maximum run cost is hit mid-run, the change is reported but its baseline is deliberately held back, so it re-reports next run instead of being lost.
+Diff line lists are capped at 200 added / 200 removed lines per page; `addedCount`/`removedCount` give exact totals and `diffTruncated` flags capping. Every item states its own billing eligibility: `chargeable` is `true` only for the three successful statuses, with `chargeableReason` saying why (failed and skipped items carry `chargeable: false` and a not-charged reason); `screenshotChargeable` / `screenshotChargeableReason` do the same for the optional screenshot. Items are written to the dataset before charging (so a dataset failure is never billed), which means `chargedEvents` is empty in dataset items and `chargeable` states eligibility, not proof of payment; the run's `chargedEventCounts` is the billing record, and the run summary (`LAST_RUN_SUMMARY`, log, webhook) counts only charges that actually went through as `chargedPageChecks` and `chargedScreenshots`. If your maximum run cost is hit mid-run, the change is reported but its baseline is deliberately held back, so it re-reports next run instead of being lost.
 
 ### What a real diff looks like
 

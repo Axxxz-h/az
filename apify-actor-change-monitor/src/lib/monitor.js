@@ -64,7 +64,15 @@ export function truncateToBytes(text, maxBytes) {
  * Note: because push precedes charge, the pushed dataset item's
  * chargedEvents is still empty; the in-memory summary item (and webhook)
  * carries the final chargedEvents. Verify billing via the run's
- * chargedEventCounts, not the dataset field.
+ * chargedEventCounts, not the dataset field. Each item therefore also
+ * carries chargeable / chargeableReason (and screenshotChargeable /
+ * screenshotChargeableReason), decided deterministically before the push:
+ * chargeable=true means the check succeeded and is billable as one
+ * page-check event, chargeable=false means it failed or was skipped and
+ * is never billed. It states eligibility, not proof of payment — if the
+ * run charge limit stops the actual charge, chargedEventCounts (and the
+ * summary's chargedPageChecks / chargedScreenshots, which count only
+ * charges that actually went through) remain the billing record.
  */
 export async function runMonitor(input, deps) {
     const {
@@ -94,6 +102,8 @@ export async function runMonitor(input, deps) {
         failed: 0,
         pushFailures: 0,
         screenshotsTaken: 0,
+        chargedPageChecks: 0,
+        chargedScreenshots: 0,
         chargeLimitReached: false,
         items: [],
     };
@@ -110,10 +120,26 @@ export async function runMonitor(input, deps) {
     // the item as part of the push -> charge -> advance-baseline sequence.
     async function checkOne(url) {
         const checkedAt = new Date().toISOString();
-        const base = { url, checkedAt, chargedEvents: [] };
+        const base = {
+            url,
+            checkedAt,
+            chargedEvents: [],
+            chargeable: false,
+            chargeableReason: 'Not charged: check did not succeed.',
+            screenshotChargeable: false,
+            screenshotChargeableReason: 'Not charged: no screenshot was stored.',
+        };
 
         if (chargeLimitReached) {
-            return { item: { ...base, status: 'skipped_charge_limit', changed: false }, pushed: false };
+            return {
+                item: {
+                    ...base,
+                    status: 'skipped_charge_limit',
+                    changed: false,
+                    chargeableReason: 'Not charged: skipped because the run charge limit was already reached.',
+                },
+                pushed: false,
+            };
         }
 
         const fetched = await fetchPage(url, {
@@ -130,6 +156,7 @@ export async function runMonitor(input, deps) {
                     statusCode: fetched.statusCode ?? null,
                     error: fetched.error ?? fetched.outcome,
                     changed: false,
+                    chargeableReason: `Not charged: check failed with status "${fetched.outcome}"; only successful checks are billed.`,
                 },
                 pushed: false,
             };
@@ -149,6 +176,7 @@ export async function runMonitor(input, deps) {
                     statusCode: fetched.statusCode,
                     error: `CSS selector matched nothing: ${selector}`,
                     changed: false,
+                    chargeableReason: 'Not charged: selector matched nothing; only successful checks are billed.',
                 },
                 pushed: false,
             };
@@ -188,6 +216,8 @@ export async function runMonitor(input, deps) {
             matchedKeywords: extracted.matchedKeywords,
             screenshotKey: null,
             error: null,
+            chargeable: true,
+            chargeableReason: `Billable: successful check (${status}) is charged as one page-check event. Actual billing is recorded in the run chargedEventCounts.`,
         };
 
         // Screenshot before push so the item can reference the stored image;
@@ -198,12 +228,16 @@ export async function runMonitor(input, deps) {
                 const shot = await takeScreenshot(fetched.finalUrl);
                 if (shot?.key) {
                     item.screenshotKey = shot.key;
+                    item.screenshotChargeable = true;
+                    item.screenshotChargeableReason = 'Billable: screenshot captured and stored, charged as one page-screenshot event after the page check. Actual billing is recorded in the run chargedEventCounts.';
                     screenshotOk = true;
                 } else {
                     item.screenshotError = shot?.error ?? 'screenshot_failed';
+                    item.screenshotChargeableReason = 'Not charged: screenshot was not stored.';
                 }
             } catch (err) {
                 item.screenshotError = String(err?.message || err);
+                item.screenshotChargeableReason = 'Not charged: screenshot was not stored.';
             }
         }
 
@@ -304,6 +338,10 @@ export async function runMonitor(input, deps) {
                     error: String(err?.message || err),
                     changed: false,
                     chargedEvents: [],
+                    chargeable: false,
+                    chargeableReason: 'Not charged: check failed with status "fetch_error"; only successful checks are billed.',
+                    screenshotChargeable: false,
+                    screenshotChargeableReason: 'Not charged: no screenshot was stored.',
                 };
             }
             if (!pushed) {
@@ -331,6 +369,12 @@ export async function runMonitor(input, deps) {
     );
     await Promise.all(workers);
     summary.chargeLimitReached = chargeLimitReached;
+    // Count only charges that actually went through (chargedCount > 0),
+    // as opposed to chargeable items whose charge the limit stopped.
+    summary.chargedPageChecks = summary.items
+        .filter((i) => i.chargedEvents.includes(PRICING.pageCheck.eventName)).length;
+    summary.chargedScreenshots = summary.items
+        .filter((i) => i.chargedEvents.includes(PRICING.pageScreenshot.eventName)).length;
     // Stable output order = input order.
     summary.items.sort((a, b) => queue.indexOf(a.url) - queue.indexOf(b.url));
     return summary;

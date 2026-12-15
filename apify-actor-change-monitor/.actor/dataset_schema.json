@@ -20,7 +20,7 @@
                     "type": "string"
                 },
                 "type": "array",
-                "description": "Events charged for this item. Note: items are pushed before charging, so this is empty in the dataset; verify billing via the run chargedEventCounts."
+                "description": "Check items: empty (pushed before charging; see chargeable for eligibility). Billing receipt items (type=billing_receipt): the events actually charged for this URL. Aggregate billing record: the run chargedEventCounts."
             },
             "checkedAt": {
                 "format": "date-time",
@@ -82,7 +82,7 @@
                 ]
             },
             "status": {
-                "description": "baseline_created | unchanged | changed | blocked | http_error | fetch_error | invalid_url | ssrf_blocked | selector_not_found | skipped_charge_limit",
+                "description": "baseline_created | unchanged | changed | blocked | http_error | fetch_error | invalid_url | ssrf_blocked | selector_not_found | invalid_selector | skipped_charge_limit",
                 "enum": [
                     "baseline_created",
                     "unchanged",
@@ -93,7 +93,8 @@
                     "invalid_url",
                     "ssrf_blocked",
                     "selector_not_found",
-                    "skipped_charge_limit"
+                    "skipped_charge_limit",
+                    "invalid_selector"
                 ],
                 "type": "string"
             },
@@ -142,13 +143,45 @@
             },
             "chargeLimitReached": {
                 "type": "boolean"
+            },
+            "chargeable": {
+                "type": "boolean",
+                "description": "True when the check succeeded (baseline_created/unchanged/changed) and is billable as one page-check event; false for failed or skipped checks, which are never billed. States eligibility decided before charging, not proof of payment; proof is the billing_receipt item and the run chargedEventCounts."
+            },
+            "chargeableReason": {
+                "type": "string",
+                "description": "Why this item is or is not billable as a page check."
+            },
+            "screenshotChargeable": {
+                "type": "boolean",
+                "description": "True when a screenshot was captured and stored and is billable as one page-screenshot event; false otherwise."
+            },
+            "screenshotChargeableReason": {
+                "type": "string",
+                "description": "Why this item is or is not billable as a screenshot."
+            },
+            "type": {
+                "type": "string",
+                "enum": [
+                    "billing_receipt"
+                ],
+                "description": "Present only on billing receipt items pushed after charging; absent on check items. Receipts carry the actual chargedEvents for the URL (the check item is pushed before charging and only states eligibility via chargeable)."
+            },
+            "screenshotCharged": {
+                "type": "boolean",
+                "description": "Receipt items only: true when the page-screenshot event was actually charged for this URL."
+            },
+            "receiptPushError": {
+                "type": [
+                    "string",
+                    "null"
+                ],
+                "description": "Billing receipt push failure (also counted in the run summary receiptPushFailures)."
             }
         },
         "required": [
             "url",
-            "status",
-            "checkedAt",
-            "changed"
+            "status"
         ],
         "type": "object"
     },
@@ -181,15 +214,23 @@
                     "url": {
                         "format": "link",
                         "label": "URL"
+                    },
+                    "chargeable": {
+                        "label": "Chargeable"
+                    },
+                    "type": {
+                        "label": "Item type"
                     }
                 }
             },
             "title": "Change check results",
             "transformation": {
                 "fields": [
+                    "type",
                     "url",
                     "status",
                     "changed",
+                    "chargeable",
                     "addedCount",
                     "removedCount",
                     "statusCode",

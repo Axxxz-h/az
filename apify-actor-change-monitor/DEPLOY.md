@@ -22,16 +22,24 @@ charged" actually true on the platform.
 - [ ] Configure the two events from `.actor/pay_per_event.json`:
       `page-check` $0.001, `page-screenshot` $0.003.
 - [ ] **Remove the synthetic `apify-default-dataset-item` event** if Console
-      adds it. This Actor pushes one dataset item per URL including failed
-      and skipped checks; if the default-dataset-item event is priced,
-      failed items would be auto-charged and the failure-not-charged promise
-      breaks. Only `page-check` / `page-screenshot` may be billable.
+      adds it. This Actor pushes one check item per URL including failed
+      and skipped checks, plus a `billing_receipt` item per successful
+      check; if the default-dataset-item event is priced, failed items
+      (and receipts) would be auto-charged and the failure-not-charged
+      promise breaks. Only `page-check` / `page-screenshot` may be billable.
+      (If it is left priced and the run budget runs out, the SDK trims
+      items instead of pushing them; the Actor detects that from the
+      pushData result and treats it as a push failure — no page-check
+      charge, no baseline advance — but removal is still required.)
 - [ ] After the first test run, **verify `chargedEventCounts`** on the run:
       it must equal the number of successful checks (+ stored screenshots),
-      with zero charges for blocked/errored/invalid URLs. Note the dataset
-      items' `chargedEvents` field is empty by design (items are pushed
-      before charging so a push failure is never billed); `chargedEventCounts`
-      is the billing source of truth.
+      with zero charges for blocked/errored/invalid URLs. Note check items'
+      `chargedEvents` is empty by design (pushed before charging so a push
+      failure is never billed; `chargeable` states eligibility). The
+      `billing_receipt` item per successful check carries the actual
+      `chargedEvents`; `chargedEventCounts` is the aggregate source of truth.
+      Also verify no `apify-default-dataset-item` appears in
+      `chargedEventCounts`, including for a controlled failed URL.
 - [ ] Test the charge-limit path once with a tiny maximum run cost: items
       after the limit must be `skipped_charge_limit`, and a change detected
       in the run where the limit was hit must re-report on the next run
@@ -49,10 +57,11 @@ charged" actually true on the platform.
 - `LAST_RUN_SUMMARY` is a single fixed key in that store: overlapping
   schedules overwrite each other's summary (last writer wins). It is a
   convenience snapshot, not a history.
-- **Screenshots keep only the latest capture per URL** (deterministic key,
-  overwritten each run), so storage is bounded by the number of monitored
-  URLs. There is no screenshot history or automatic expiry of baselines;
-  delete the store (or individual keys) to reset.
+- **Screenshots keep only the latest capture per URL + effective config**
+  (deterministic key from input URL + config fingerprint, overwritten each
+  run), so storage is bounded by monitored URL/config pairs. There is no
+  screenshot history or automatic expiry of baselines; delete the store
+  (or individual keys) to reset.
 - Changing selector / ignore selectors / keywords starts a fresh baseline
   under a new key; orphaned old baselines remain in the store until deleted.
 

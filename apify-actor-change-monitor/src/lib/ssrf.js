@@ -19,6 +19,37 @@ import { Agent } from 'undici';
 const BLOCKED_HOSTNAMES = new Set(['localhost', 'metadata.google.internal']);
 const BLOCKED_SUFFIXES = ['.local', '.internal', '.localhost', '.home.arpa'];
 
+/**
+ * Parse an IPv6 literal into 8 hextets (numbers), or null if unparseable.
+ * Handles "::" compression and an embedded dotted-quad tail.
+ */
+function parseIpv6(ip) {
+    let addr = ip.toLowerCase().split('%')[0]; // strip zone id if present
+    const v4 = addr.match(/(\d+\.\d+\.\d+\.\d+)$/);
+    if (v4) {
+        if (!net.isIPv4(v4[1])) return null;
+        const [a, b, c, d] = v4[1].split('.').map(Number);
+        addr = `${addr.slice(0, -v4[1].length)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+    }
+    const halves = addr.split('::');
+    if (halves.length > 2) return null;
+    const parsePart = (part) => (part === '' ? [] : part.split(':').map((h) => {
+        if (!/^[0-9a-f]{1,4}$/.test(h)) return NaN;
+        return parseInt(h, 16);
+    }));
+    let hextets;
+    if (halves.length === 2) {
+        const left = parsePart(halves[0]);
+        const right = parsePart(halves[1]);
+        if (left.length + right.length > 7) return null;
+        hextets = [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
+    } else {
+        hextets = parsePart(addr);
+        if (hextets.length !== 8) return null;
+    }
+    return hextets.some((h) => Number.isNaN(h)) ? null : hextets;
+}
+
 export function isPrivateOrReservedIp(ip) {
     if (net.isIPv4(ip)) {
         const [a, b] = ip.split('.').map(Number);
@@ -35,21 +66,37 @@ export function isPrivateOrReservedIp(ip) {
         return false;
     }
     if (net.isIPv6(ip)) {
-        const lower = ip.toLowerCase();
-        if (lower === '::1' || lower === '::') return true; // loopback / unspecified
-        if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) return true; // fe80::/10 link-local
-        if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // fc00::/7 unique local
-        if (lower.startsWith('ff')) return true; // multicast
-        if (lower.startsWith('2001:db8')) return true; // documentation
-        // IPv4-mapped IPv6, e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1
-        const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-        if (mapped) return isPrivateOrReservedIp(mapped[1]);
-        const mappedHex = lower.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-        if (mappedHex) {
-            const hi = parseInt(mappedHex[1], 16);
-            const lo = parseInt(mappedHex[2], 16);
-            return isPrivateOrReservedIp(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+        const h = parseIpv6(ip);
+        if (!h) return true; // unparseable IPv6 -> unsafe
+        const [h0, h1, h2, h3, h4, h5, h6, h7] = h;
+        const embeddedV4 = () => `${h6 >> 8}.${h6 & 0xff}.${h7 >> 8}.${h7 & 0xff}`;
+        if (h.every((x) => x === 0)) return true; // :: unspecified
+        if (h.slice(0, 7).every((x) => x === 0) && h7 === 1) return true; // ::1 loopback
+        // IPv4-mapped ::ffff:0:0/96 and IPv4-translated ::ffff:0:0:0/96:
+        // judge by the embedded IPv4 address.
+        if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0xffff) {
+            return isPrivateOrReservedIp(embeddedV4()); // ::ffff:a.b.c.d mapped
         }
+        if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0xffff && h5 === 0) {
+            return isPrivateOrReservedIp(embeddedV4()); // ::ffff:0:a.b.c.d translated (SIIT)
+        }
+        if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+            return true; // ::/96 IPv4-compatible (deprecated; embeds an IPv4 address)
+        }
+        if ((h0 & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+        if (h0 === 0x0064 && h1 === 0xff9b) return true; // 64:ff9b::/96 NAT64 + 64:ff9b:1::/48 local-use NAT64
+        if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) return true; // 100::/64 discard-only
+        if (h0 === 0x2001 && h1 === 0x0000) return true; // 2001::/32 Teredo (embeds IPv4)
+        if (h0 === 0x2001 && h1 === 0x0002 && h2 === 0) return true; // 2001:2::/48 benchmarking
+        if (h0 === 0x2001 && h1 === 0x0db8) return true; // 2001:db8::/32 documentation
+        if (h0 === 0x2001 && (h1 & 0xfff0) === 0x0010) return true; // 2001:10::/28 ORCHID (deprecated)
+        if (h0 === 0x2001 && (h1 & 0xfff0) === 0x0020) return true; // 2001:20::/28 ORCHIDv2
+        if (h0 === 0x2002) return true; // 2002::/16 6to4 (embeds IPv4, may be private)
+        if (h0 === 0x3fff && (h1 & 0xf000) === 0) return true; // 3fff::/20 documentation
+        if (h0 === 0x5f00) return true; // 5f00::/16 SRv6 SIDs
+        if ((h0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+        if ((h0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+        if ((h0 & 0xff00) === 0xff00) return true; // ff00::/8 multicast
         return false;
     }
     return true; // not an IP at all -> treat as unsafe when used as one
@@ -64,7 +111,7 @@ function normalizeHost(hostname) {
  * Returns { ok: true, addresses: [{ address, family }] } or { ok: false, reason }.
  * opts.resolve is a test hook with dns.lookup(all) semantics.
  */
-export async function resolvePublicHost(hostname, { resolve = lookup } = {}) {
+export async function resolvePublicHost(hostname, { resolve = lookup, timeoutMs = 5000 } = {}) {
     const host = normalizeHost(hostname);
     if (BLOCKED_HOSTNAMES.has(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) {
         return { ok: false, reason: 'blocked_hostname' };
@@ -75,11 +122,26 @@ export async function resolvePublicHost(hostname, { resolve = lookup } = {}) {
     }
     let records;
     try {
-        records = await resolve(host, { all: true, verbatim: true });
+        // Bounded DNS wait: a hanging resolver must not stall the run.
+        // Timeout is reported as dns_lookup_failed (fetch failure, not an
+        // SSRF block) via the same reason callers already map.
+        records = await Promise.race([
+            resolve(host, { all: true, verbatim: true }),
+            new Promise((_, reject) => {
+                const timer = setTimeout(
+                    () => reject(new Error(`dns_lookup_timeout after ${timeoutMs}ms`)), timeoutMs);
+                timer.unref?.();
+            }),
+        ]);
     } catch {
         return { ok: false, reason: 'dns_lookup_failed' };
     }
-    if (!records?.length || records.some((r) => isPrivateOrReservedIp(r.address))) {
+    if (!records?.length) {
+        // No answers at all is a DNS failure, not an SSRF block; callers
+        // report it as fetch_error.
+        return { ok: false, reason: 'dns_lookup_failed' };
+    }
+    if (records.some((r) => isPrivateOrReservedIp(r.address))) {
         return { ok: false, reason: 'resolves_to_private_ip' };
     }
     return { ok: true, addresses: records.map((r) => ({ address: r.address, family: r.family })) };
@@ -93,7 +155,7 @@ export async function resolvePublicHost(hostname, { resolve = lookup } = {}) {
  * addresses is null when validation was skipped (allowPrivate test hook or
  * resolveDns: false).
  */
-export async function validatePublicUrl(rawUrl, { allowPrivate = false, resolveDns = true, resolve } = {}) {
+export async function validatePublicUrl(rawUrl, { allowPrivate = false, resolveDns = true, resolve, dnsTimeoutMs } = {}) {
     let url;
     try {
         url = new URL(rawUrl);
@@ -116,7 +178,7 @@ export async function validatePublicUrl(rawUrl, { allowPrivate = false, resolveD
         if (net.isIP(host) && isPrivateOrReservedIp(host)) return { ok: false, reason: 'private_ip' };
         return { ok: true, url, addresses: null };
     }
-    const resolved = await resolvePublicHost(host, { resolve });
+    const resolved = await resolvePublicHost(host, { resolve, timeoutMs: dnsTimeoutMs });
     if (!resolved.ok) return resolved;
     return { ok: true, url, addresses: resolved.addresses };
 }

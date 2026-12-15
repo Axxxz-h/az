@@ -3,9 +3,41 @@ import * as cheerio from 'cheerio';
 // Bump whenever extraction output changes for the same HTML, so stored
 // baselines from older extractor versions are not diffed against new-format
 // text (baselineKey includes this version; old baselines are orphaned).
-export const EXTRACTOR_VERSION = 'extract-v1';
+// extract-v2: baseline fingerprint now also includes extraction mode
+// (html/plain) and finalUrl; existing baselines reset once on upgrade.
+export const EXTRACTOR_VERSION = 'extract-v2';
 
 const STRIP_TAGS = 'script, style, noscript, svg, iframe, canvas, video, audio, form, button, input, select, textarea, nav, footer, header, aside';
+
+/**
+ * Validate CSS selectors up front so a typo is reported as an input error
+ * instead of being silently ignored (which would monitor the wrong scope
+ * and still charge). Returns a list of human-readable problems; empty = ok.
+ * Uses the same cheerio parser extraction uses, so validation cannot drift
+ * from what extraction accepts.
+ */
+export function validateSelectors({ selector = null, ignoreSelectors = [] } = {}) {
+    const problems = [];
+    const $ = cheerio.load('<body><div></div></body>');
+    const check = (value, field) => {
+        if (typeof value !== 'string' || !value.trim()) {
+            problems.push(`${field} must be a non-empty CSS selector string, got ${JSON.stringify(value)}`);
+            return;
+        }
+        try {
+            $(value);
+        } catch (err) {
+            problems.push(`${field} is not a valid CSS selector: ${JSON.stringify(value)} (${err?.message || err})`);
+        }
+    };
+    if (selector !== null && selector !== undefined) check(selector, 'selector');
+    if (!Array.isArray(ignoreSelectors)) {
+        problems.push(`ignoreSelectors must be an array of CSS selector strings, got ${JSON.stringify(ignoreSelectors)}`);
+    } else {
+        ignoreSelectors.forEach((value, i) => check(value, `ignoreSelectors[${i}]`));
+    }
+    return problems;
+}
 
 /**
  * Convert HTML to stable Markdown-ish text for diffing.
@@ -17,6 +49,8 @@ const STRIP_TAGS = 'script, style, noscript, svg, iframe, canvas, video, audio, 
  * Returns { markdown, title, matchedKeywords }
  */
 export function htmlToMarkdown(html, { selector = null, ignoreSelectors = [], keywords = [], baseUrl = null } = {}) {
+    const problems = validateSelectors({ selector, ignoreSelectors });
+    if (problems.length) throw new Error(`Invalid CSS selector input: ${problems.join('; ')}`);
     const $ = cheerio.load(html);
     const title = $('title').first().text().trim() || null;
 
@@ -32,7 +66,9 @@ export function htmlToMarkdown(html, { selector = null, ignoreSelectors = [], ke
     const scope = root.clone();
     scope.find(STRIP_TAGS).remove();
     for (const ignore of ignoreSelectors) {
-        try { scope.find(ignore).remove(); } catch { /* invalid selector: ignore */ }
+        // No silent catch: invalid selectors are input errors (validated
+        // before fetching by the caller; throwing here is defense in depth).
+        scope.find(ignore).remove();
     }
 
     const lines = [];

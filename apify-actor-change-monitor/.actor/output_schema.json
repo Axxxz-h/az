@@ -1,1 +1,19 @@
-{"actorOutputSchemaVersion":1,"description":"Per-URL change check results in the default dataset; baselines, screenshots, and the last run summary in the key-value store.","properties":{"dataset":{"description":"Dataset containing one item per checked URL with status, change flag, and added/removed lines.","template":"{{links.apiDefaultDatasetUrl}}/items","title":"Results","type":"string"},"keyValueStore":{"description":"Key-value store containing page baselines, optional screenshots, and the last run summary.","template":"{{links.apiDefaultKeyValueStoreUrl}}/keys","title":"Key-value store","type":"string"}},"title":"Output of the Bulk Website Change Monitor"}
+{
+    "actorOutputSchemaVersion": 1,
+    "description": "Per-URL change check results plus billing receipt items in the default dataset; baselines, screenshots, and the last run summary in the named baselineStoreName key-value store (default bulk-website-change-monitor-baselines-v1), not the run default key-value store.",
+    "properties": {
+        "dataset": {
+            "description": "Dataset containing one check item per checked URL (status, change flag, added/removed lines, chargeable eligibility) plus one billing_receipt item per successful check with the events actually charged.",
+            "template": "{{links.apiDefaultDatasetUrl}}/items",
+            "title": "Results",
+            "type": "string"
+        },
+        "keyValueStore": {
+            "description": "Run default key-value store (INPUT and run metadata). Page baselines, screenshots, and LAST_RUN_SUMMARY live in the named baselineStoreName store in your account (default bulk-website-change-monitor-baselines-v1), so they persist across scheduled runs.",
+            "template": "{{links.apiDefaultKeyValueStoreUrl}}/keys",
+            "title": "Key-value store",
+            "type": "string"
+        }
+    },
+    "title": "Output of the Bulk Website Change Monitor"
+}

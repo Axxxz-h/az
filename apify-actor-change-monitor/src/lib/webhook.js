@@ -42,6 +42,8 @@ export async function sendWebhook({ webhookUrl, webhookSecret = null, summary, l
         failed: summary.failed,
         chargedPageChecks: summary.chargedPageChecks ?? null,
         chargedScreenshots: summary.chargedScreenshots ?? null,
+        receiptPushFailures: summary.receiptPushFailures ?? null,
+        baselineWriteFailures: summary.baselineWriteFailures ?? null,
         changes: changedItems.map((i) => ({
             url: i.url,
             finalUrl: i.finalUrl,
@@ -50,10 +52,22 @@ export async function sendWebhook({ webhookUrl, webhookSecret = null, summary, l
             addedLines: i.addedLines.slice(0, 20),
             removedLines: i.removedLines.slice(0, 20),
             screenshotKey: i.screenshotKey,
+            // Actual charges for this URL (not just eligibility).
+            chargedEvents: i.chargedEvents ?? [],
+            screenshotCharged: (i.chargedEvents ?? []).includes('page-screenshot'),
+            chargeError: i.chargeError ?? null,
+            baselineError: i.baselineError ?? null,
         })),
         failures: summary.items
             .filter((i) => !['baseline_created', 'unchanged', 'changed'].includes(i.status))
-            .map((i) => ({ url: i.url, status: i.status, error: i.error ?? null })),
+            .map((i) => ({
+                url: i.url,
+                status: i.status,
+                error: i.error ?? null,
+                chargedEvents: i.chargedEvents ?? [],
+                chargeError: i.chargeError ?? null,
+                baselineError: i.baselineError ?? null,
+            })),
     };
     const body = JSON.stringify(payload);
     const headers = { 'content-type': 'application/json' };

@@ -10,14 +10,14 @@
         },
         "ignoreSelectors": {
             "default": [],
-            "description": "Elements to remove before comparing, e.g. timestamps, cookie banners, rotating promos: [\".timestamp\", \"#cookie-banner\"].",
+            "description": "Run-level default elements to remove before comparing, e.g. timestamps, cookie banners, rotating promos: [\".timestamp\", \"#cookie-banner\"]. Any URL entry may override with its own \"ignoreSelectors\" ([] = remove nothing for that URL).",
             "editor": "stringList",
             "title": "Ignore CSS selectors (optional)",
             "type": "array"
         },
         "keywords": {
             "default": [],
-            "description": "Only track lines containing at least one of these keywords (case-insensitive), e.g. [\"price\", \"in stock\", \"sold out\"]. Leave empty to track all text changes.",
+            "description": "Run-level default: only track lines containing at least one of these keywords (case-insensitive), e.g. [\"price\", \"in stock\", \"sold out\"]. Leave empty to track all text changes. Any URL entry may override with its own \"keywords\" ([] = track all lines for that URL).",
             "editor": "stringList",
             "title": "Keywords (optional)",
             "type": "array"
@@ -39,7 +39,7 @@
             "type": "boolean"
         },
         "selector": {
-            "description": "Only monitor content inside this CSS selector, e.g. \"main\", \".pricing\", \"#changelog\". Leave empty to monitor the whole page body (navigation, header and footer are stripped automatically). Changing the selector starts a fresh baseline.",
+            "description": "Run-level default: only monitor content inside this CSS selector, e.g. \"main\", \".pricing\", \"#changelog\". Leave empty to monitor the whole page body (navigation, header and footer are stripped automatically). Any URL entry may override it with its own \"selector\" (null or \"\" = whole page for that URL). Changing the effective selector starts a fresh baseline for that URL.",
             "editor": "textfield",
             "title": "CSS selector (optional)",
             "type": "string"
@@ -52,8 +52,9 @@
             "type": "boolean"
         },
         "urls": {
-            "description": "Public web pages to check (maximum 100 per run). Use competitor pricing pages, policy pages, product pages, job listings, or any page whose text changes matter to you.",
+            "description": "Public web pages to check (maximum 100 per run). Use competitor pricing pages, policy pages, product pages, job listings, or any page whose text changes matter to you. Each entry may override the run-level selector / ignoreSelectors / keywords for that URL only, e.g. {\"url\": \"https://example.com/pricing\", \"selector\": \".pricing\", \"ignoreSelectors\": [\".timestamp\"], \"keywords\": [\"price\"]}. Omit a field to inherit the run-level value; use \"selector\": null (or \"\") for no selector on that URL, and [] to clear ignoreSelectors/keywords for that URL. Different effective settings keep separate baselines, so one run can monitor many sites with different page structures.",
             "editor": "requestListSources",
+            "maxItems": 100,
             "prefill": [
                 {
                     "url": "https://example.com"
@@ -62,16 +63,16 @@
             "title": "URLs to monitor",
             "type": "array"
         },
-        "webhookUrl": {
-            "description": "POST a JSON summary to this URL only when changes or failures are detected. Redirects are not followed \u2014 use the final endpoint URL. Works with Slack/Telegram bridges, n8n, Make, or your own endpoint.",
-            "editor": "textfield",
-            "title": "Webhook URL (optional)",
-            "type": "string"
-        },
         "webhookSecret": {
             "description": "Optional HMAC-SHA256 signing secret for webhook deliveries. When set, requests carry x-webhook-timestamp and x-webhook-signature (sha256=<HMAC of \"<timestamp>.<body>\">) headers so your endpoint can verify authenticity. Use a dedicated random secret, not a password you reuse elsewhere.",
             "editor": "textfield",
             "title": "Webhook signing secret (optional)",
+            "type": "string"
+        },
+        "webhookUrl": {
+            "description": "POST a JSON summary to this URL only when changes or failures are detected. Redirects are not followed \u2014 use the final endpoint URL. Works with Slack/Telegram bridges, n8n, Make, or your own endpoint.",
+            "editor": "textfield",
+            "title": "Webhook URL (optional)",
             "type": "string"
         }
     },

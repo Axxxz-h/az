@@ -5,9 +5,10 @@ import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { diffLines, contentHash } from '../src/lib/diff.js';
 import { htmlToMarkdown, normalizePlainText } from '../src/lib/extract.js';
-import { createPinnedDispatcher, createPinnedLookup, isPrivateOrReservedIp, validatePublicUrl } from '../src/lib/ssrf.js';
-import { runMonitor, baselineKey, truncateToBytes } from '../src/lib/monitor.js';
-import { screenshotKeyFor } from '../src/lib/screenshot.js';
+import { createPinnedDispatcher, createPinnedLookup, isPrivateOrReservedIp, resolvePublicHost, validatePublicUrl } from '../src/lib/ssrf.js';
+import { runMonitor, baselineKey, interpretPushResult, resolveUrlEntries, truncateToBytes } from '../src/lib/monitor.js';
+import { createBrowserManager, screenshotKeyFor } from '../src/lib/screenshot.js';
+import { detectBlockedPage, fetchPage } from '../src/lib/fetchPage.js';
 import { sendWebhook } from '../src/lib/webhook.js';
 import { PRICING } from '../src/lib/pricing.js';
 
@@ -176,7 +177,14 @@ test('monitor: baseline -> unchanged -> changed; blocked not charged, baseline p
         mode = 'ok';
         const run5 = await runMonitor({ urls: [url] }, deps);
         assert.equal(run5.items[0].status, 'unchanged', 'baseline must survive a blocked run');
-        assert.equal(items.length, 5);
+        // 5 check items + 4 billing receipts (blocked run gets no receipt:
+        // no charge was attempted and its item already states not-charged).
+        assert.equal(items.filter((i) => i.type !== 'billing_receipt').length, 5);
+        const receipts = items.filter((i) => i.type === 'billing_receipt');
+        assert.equal(receipts.length, 4);
+        assert.ok(receipts.every((r) => assert.deepEqual(r.chargedEvents, ['page-check']) === undefined));
+        assert.equal(run5.receiptsPushed, 1);
+        assert.equal(run5.receiptPushFailures, 0);
     } finally {
         server.close();
     }
@@ -369,10 +377,10 @@ test('ordering: push happens before charge, baseline write last', async () => {
         await runMonitor({ urls: [url] }, {
             store, allowPrivate: true, runId: 'run-order',
             charge: async () => { order.push('charge'); return { chargedCount: 1 }; },
-            pushItem: async () => { order.push('push'); },
+            pushItem: async (item) => { order.push(item.type === 'billing_receipt' ? 'receipt' : 'push'); },
             log: {},
         });
-        assert.deepEqual(order, ['push', 'charge', 'baseline']);
+        assert.deepEqual(order, ['push', 'charge', 'baseline', 'receipt']);
     } finally {
         server.close();
     }
@@ -528,6 +536,581 @@ test('webhook: HMAC signature header verifies; quiet run skipped', async () => {
             log: {}, allowPrivate: true,
         });
         assert.deepEqual(quiet, { skipped: true });
+    } finally {
+        server.close();
+    }
+});
+
+// --- Per-URL config overrides (selector / ignoreSelectors / keywords) ---
+
+test('per-url config: resolution inherits defaults, explicit empty/null overrides', () => {
+    const defaults = { selector: '.price', ignoreSelectors: ['.ts'], keywords: ['price'] };
+    const [inherit, override, cleared, noSelector, emptySelector, fromString] = resolveUrlEntries([
+        { url: 'https://example.com/a' },
+        { url: 'https://example.com/b', selector: '.terms', ignoreSelectors: ['.banner'], keywords: ['refund'] },
+        { url: 'https://example.com/c', ignoreSelectors: [], keywords: [] },
+        { url: 'https://example.com/d', selector: null },
+        { url: 'https://example.com/e', selector: '' },
+        'https://example.com/f',
+    ], defaults);
+
+    assert.deepEqual(inherit, {
+        url: 'https://example.com/a', selector: '.price', ignoreSelectors: ['.ts'], keywords: ['price'],
+    });
+    assert.deepEqual(override, {
+        url: 'https://example.com/b', selector: '.terms', ignoreSelectors: ['.banner'], keywords: ['refund'],
+    });
+    // Explicit empty arrays clear the run-level defaults for that URL only;
+    // the absent selector still inherits.
+    assert.deepEqual(cleared, {
+        url: 'https://example.com/c', selector: '.price', ignoreSelectors: [], keywords: [],
+    });
+    assert.equal(noSelector.selector, null, 'explicit null selector = whole page');
+    assert.equal(emptySelector.selector, null, 'explicit empty selector = whole page');
+    assert.deepEqual(fromString, {
+        url: 'https://example.com/f', selector: '.price', ignoreSelectors: ['.ts'], keywords: ['price'],
+    });
+
+    // Different effective config => different baseline identity; identical
+    // effective config (however expressed) => same identity.
+    assert.notEqual(baselineKey(inherit.url, inherit), baselineKey(inherit.url, override));
+    assert.equal(
+        baselineKey(inherit.url, inherit),
+        baselineKey(inherit.url, { selector: '.price', ignoreSelectors: ['.ts'], keywords: ['price'] }),
+    );
+});
+
+async function multiPathServer(getBody) {
+    const server = http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(getBody(req.url));
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    return { server, base: `http://127.0.0.1:${server.address().port}` };
+}
+
+function monitorDeps(store, charges = []) {
+    return {
+        store,
+        allowPrivate: true,
+        charge: async (eventName, key) => {
+            charges.push({ eventName, key });
+            return { chargedCount: 1, eventChargeLimitReached: false };
+        },
+        pushItem: async () => {},
+        log: {},
+    };
+}
+
+test('per-url config: selector override applies only to that URL, absent inherits', async () => {
+    let terms = 'Terms v1';
+    const { server, base } = await multiPathServer(() =>
+        `<body><div class="price"><p>Price $10</p></div><div class="terms"><p>${terms}</p></div></body>`);
+    try {
+        const store = memoryStore();
+        const deps = monitorDeps(store);
+        const input = {
+            urls: [
+                { url: `${base}/inherit` },
+                { url: `${base}/override`, selector: '.terms' },
+            ],
+            selector: '.price',
+            maxConcurrency: 1,
+        };
+        const run1 = await runMonitor(input, deps);
+        assert.deepEqual(run1.items.map((i) => i.status), ['baseline_created', 'baseline_created']);
+        assert.equal(store.map.size, 2);
+
+        terms = 'Terms v2';
+        const run2 = await runMonitor(input, deps);
+        // Inherited entry watches .price only: terms change is invisible.
+        assert.equal(run2.items[0].status, 'unchanged');
+        // Override entry watches .terms: the change is reported.
+        assert.equal(run2.items[1].status, 'changed');
+        assert.deepEqual(run2.items[1].addedLines, ['Terms v2']);
+        assert.deepEqual(run2.items[1].removedLines, ['Terms v1']);
+    } finally {
+        server.close();
+    }
+});
+
+test('per-url config: empty keywords array clears run-level keyword filter', async () => {
+    let shipping = 'Shipping free';
+    const { server, base } = await multiPathServer(() =>
+        `<body><p>Price $10</p><p>${shipping}</p></body>`);
+    try {
+        const store = memoryStore();
+        const deps = monitorDeps(store);
+        const input = {
+            urls: [
+                { url: `${base}/filtered` },
+                { url: `${base}/all`, keywords: [] },
+            ],
+            keywords: ['price'],
+            maxConcurrency: 1,
+        };
+        const run1 = await runMonitor(input, deps);
+        assert.deepEqual(run1.items[0].matchedKeywords, ['price']);
+        assert.deepEqual(run1.items[1].matchedKeywords, []);
+
+        shipping = 'Shipping $5';
+        const run2 = await runMonitor(input, deps);
+        assert.equal(run2.items[0].status, 'unchanged', 'keyword-filtered entry ignores non-price lines');
+        assert.equal(run2.items[1].status, 'changed', 'keywords: [] entry tracks all lines');
+        assert.deepEqual(run2.items[1].addedLines, ['Shipping $5']);
+    } finally {
+        server.close();
+    }
+});
+
+test('per-url config: null/empty selector = whole page; empty ignoreSelectors clears ignores', async () => {
+    let promo = 'Promo A';
+    let outside = 'Outside v1';
+    const { server, base } = await multiPathServer(() =>
+        `<body><div class="main"><p>Price $10</p><div class="noise"><p>${promo}</p></div></div><p>${outside}</p></body>`);
+    try {
+        const store = memoryStore();
+        const deps = monitorDeps(store);
+        const input = {
+            urls: [
+                { url: `${base}/inherit` },
+                { url: `${base}/whole`, selector: null, ignoreSelectors: [] },
+                { url: `${base}/whole-empty`, selector: '' },
+            ],
+            selector: '.main',
+            ignoreSelectors: ['.noise'],
+            maxConcurrency: 1,
+        };
+        const run1 = await runMonitor(input, deps);
+        assert.deepEqual(run1.items.map((i) => i.status),
+            ['baseline_created', 'baseline_created', 'baseline_created']);
+
+        promo = 'Promo B';
+        outside = 'Outside v2';
+        const run2 = await runMonitor(input, deps);
+        assert.equal(run2.items[0].status, 'unchanged', '.main scope + .noise ignored');
+        assert.equal(run2.items[1].status, 'changed', 'whole page, ignores cleared');
+        assert.ok(run2.items[1].addedLines.includes('Promo B'));
+        assert.ok(run2.items[1].addedLines.includes('Outside v2'));
+        assert.equal(run2.items[2].status, 'changed', 'empty selector = whole page');
+        assert.ok(run2.items[2].addedLines.includes('Outside v2'));
+        assert.ok(!run2.items[2].addedLines.includes('Promo B'), 'inherited ignoreSelectors still apply');
+    } finally {
+        server.close();
+    }
+});
+
+test('per-url config: same URL under two configs = two checks, separate baselines', async () => {
+    const { server, base } = await multiPathServer(() =>
+        '<body><div class="price"><p>Price $10</p></div><p>Other text</p></body>');
+    try {
+        const store = memoryStore();
+        const charges = [];
+        const deps = monitorDeps(store, charges);
+        const url = `${base}/page`;
+        const input = {
+            urls: [{ url }, { url, selector: '.price' }, { url }],
+            maxConcurrency: 1,
+        };
+        const run1 = await runMonitor(input, deps);
+        assert.equal(run1.totalUrls, 2, 'identical duplicate entry dedupes, different config does not');
+        assert.deepEqual(run1.items.map((i) => i.status), ['baseline_created', 'baseline_created']);
+        assert.equal(store.map.size, 2, 'separate baseline per effective config');
+        assert.equal(charges.length, 2);
+        assert.notEqual(charges[0].key, charges[1].key, 'distinct idempotency keys per config');
+
+        const run2 = await runMonitor(input, deps);
+        assert.deepEqual(run2.items.map((i) => i.status), ['unchanged', 'unchanged'],
+            'baselines must not clobber each other');
+    } finally {
+        server.close();
+    }
+});
+
+test('per-url config: backward compat for strings, {url} only, run-level config', async () => {
+    let body = '<body><div class="price"><p>Price $10</p></div><p>Noise</p></body>';
+    const { server, base } = await multiPathServer(() => body);
+    try {
+        const store = memoryStore();
+        const deps = monitorDeps(store);
+        // Mixed legacy forms in one run, run-level selector applies to both.
+        const input = {
+            urls: [`${base}/string`, { url: `${base}/object` }],
+            selector: '.price',
+            maxConcurrency: 1,
+        };
+        const run1 = await runMonitor(input, deps);
+        assert.deepEqual(run1.items.map((i) => i.status), ['baseline_created', 'baseline_created']);
+
+        body = body.replace('Noise', 'Different noise');
+        const run2 = await runMonitor(input, deps);
+        assert.deepEqual(run2.items.map((i) => i.status), ['unchanged', 'unchanged']);
+
+        // Baseline identity includes effective config + mode + finalUrl.
+        const key = baselineKey(`${base}/string`, {
+            selector: '.price', ignoreSelectors: [], keywords: [],
+            mode: 'html', finalUrl: `${base}/string`,
+        });
+        assert.ok(store.map.has(key));
+    } finally {
+        server.close();
+    }
+});
+
+// --- External-review fixes: receipts, push trimming, config validation,
+//     SSRF ranges, soft-block detection, budgets, browser restart ---
+
+test('push result interpretation: trimmed vs pushed shapes', () => {
+    // Legacy/local pushItem with no result.
+    assert.equal(interpretPushResult(undefined).ok, true);
+    assert.equal(interpretPushResult(null).ok, true);
+    // Pushed, no synthetic dataset-item event configured (intended setup).
+    assert.equal(interpretPushResult({ eventChargeLimitReached: false, chargedCount: 0 }).ok, true);
+    // Pushed and synthetic event charged; budget now exhausted.
+    assert.equal(interpretPushResult({ eventChargeLimitReached: true, chargedCount: 1 }).ok, true);
+    // Trimmed by SDK: limit reached, nothing charged/pushed.
+    assert.equal(interpretPushResult({ eventChargeLimitReached: true, chargedCount: 0 }).ok, false);
+    assert.equal(interpretPushResult({ pushedCount: 0 }).ok, false);
+    assert.equal(interpretPushResult({ itemsPushed: 0 }).ok, false);
+    assert.equal(interpretPushResult({ pushed: false }).ok, false);
+    assert.equal(interpretPushResult({ trimmed: true }).ok, false);
+});
+
+test('receipt: charge throws -> receipt proves no charge, baseline held', async () => {
+    const { server, url } = await fixtureServer(() => '<body><p>Price $10</p></body>');
+    try {
+        const store = memoryStore();
+        const pushed = [];
+        const summary = await runMonitor({ urls: [url] }, {
+            store, allowPrivate: true, runId: 'run-receipt-charge-throws',
+            charge: async () => { throw new Error('billing down'); },
+            pushItem: async (item) => { pushed.push(item); },
+            log: {},
+        });
+        assert.equal(store.map.size, 0);
+        const receipt = pushed.find((i) => i.type === 'billing_receipt');
+        assert.ok(receipt, 'receipt must be pushed');
+        assert.deepEqual(receipt.chargedEvents, []);
+        assert.match(receipt.chargeError, /billing down/);
+        assert.equal(receipt.screenshotCharged, false);
+        assert.equal(summary.receiptsPushed, 1);
+    } finally {
+        server.close();
+    }
+});
+
+test('receipt: screenshot charge skipped at limit -> screenshotCharged false', async () => {
+    const { server, url } = await fixtureServer(() => '<body><p>Hello</p></body>');
+    try {
+        const pushed = [];
+        const summary = await runMonitor({ urls: [url], takeScreenshots: true }, {
+            store: memoryStore(), allowPrivate: true, runId: 'run-receipt-shot-skip',
+            // Check charged and budget exhausted: screenshot charge skipped.
+            charge: async () => ({ chargedCount: 1, eventChargeLimitReached: true }),
+            pushItem: async (item) => { pushed.push(item); },
+            takeScreenshot: async () => ({ key: 'shot.png' }),
+            log: {},
+        });
+        const receipt = pushed.find((i) => i.type === 'billing_receipt');
+        assert.deepEqual(receipt.chargedEvents, ['page-check']);
+        assert.equal(receipt.screenshotCharged, false);
+        assert.equal(receipt.chargeLimitReached, true);
+        assert.equal(summary.chargedScreenshots, 0);
+    } finally {
+        server.close();
+    }
+});
+
+test('receipt: receipt push failure surfaced in summary, not swallowed', async () => {
+    const { server, url } = await fixtureServer(() => '<body><p>Hello</p></body>');
+    try {
+        const errors = [];
+        const summary = await runMonitor({ urls: [url] }, {
+            store: memoryStore(), allowPrivate: true, runId: 'run-receipt-push-fail',
+            charge: async () => ({ chargedCount: 1, eventChargeLimitReached: false }),
+            pushItem: async (item) => {
+                if (item.type === 'billing_receipt') throw new Error('dataset unavailable');
+            },
+            log: { error: (m) => errors.push(m) },
+        });
+        assert.equal(summary.receiptPushFailures, 1);
+        assert.equal(summary.receiptsPushed, 0);
+        assert.match(summary.items[0].receiptPushError, /dataset unavailable/);
+        assert.equal(errors.length, 1);
+    } finally {
+        server.close();
+    }
+});
+
+test('push trimmed by SDK result -> no charge, no baseline advance', async () => {
+    const { server, url } = await fixtureServer(() => '<body><p>Hello</p></body>');
+    try {
+        const store = memoryStore();
+        const charges = [];
+        const summary = await runMonitor({ urls: [url] }, {
+            store, allowPrivate: true, runId: 'run-push-trimmed',
+            charge: async (e) => { charges.push(e); return { chargedCount: 1 }; },
+            // Synthetic dataset-item event cannot be covered: SDK trims.
+            pushItem: async () => ({ eventChargeLimitReached: true, chargedCount: 0 }),
+            log: {},
+        });
+        assert.equal(charges.length, 0, 'trimmed item must not be charged');
+        assert.equal(store.map.size, 0, 'baseline must not advance');
+        assert.equal(summary.pushFailures, 1);
+        assert.match(summary.items[0].pushError, /dataset_push_trimmed/);
+    } finally {
+        server.close();
+    }
+});
+
+test('baseline write failure after charge fails the run visibly', async () => {
+    const { server, url } = await fixtureServer(() => '<body><p>Hello</p></body>');
+    try {
+        const pushed = [];
+        const store = {
+            get: async () => null,
+            set: async () => { throw new Error('kv store unavailable'); },
+        };
+        await assert.rejects(
+            runMonitor({ urls: [url] }, {
+                store, allowPrivate: true, runId: 'run-baseline-fail',
+                charge: async () => ({ chargedCount: 1, eventChargeLimitReached: false }),
+                pushItem: async (item) => { pushed.push(item); },
+                log: {},
+            }),
+            (err) => {
+                assert.match(err.message, /Baseline write failed/);
+                assert.equal(err.summary.baselineWriteFailures, 1);
+                assert.equal(err.summary.runFailed, true);
+                assert.equal(err.summary.chargedPageChecks, 1);
+                return true;
+            },
+        );
+        const receipt = pushed.find((i) => i.type === 'billing_receipt');
+        assert.deepEqual(receipt.chargedEvents, ['page-check']);
+        assert.match(receipt.baselineError, /kv store unavailable/);
+    } finally {
+        server.close();
+    }
+});
+
+test('invalid selector config -> invalid_selector, not charged, no fetch needed', async () => {
+    const charges = [];
+    const summary = await runMonitor(
+        { urls: [{ url: 'https://example.com/a', selector: 'div[' }, { url: 'https://example.com/b', ignoreSelectors: ['.ok', 'p['] }] },
+        {
+            store: memoryStore(),
+            charge: async (e) => { charges.push(e); return { chargedCount: 1 }; },
+            pushItem: async () => {},
+            log: {},
+        },
+    );
+    assert.deepEqual(summary.items.map((i) => i.status), ['invalid_selector', 'invalid_selector']);
+    assert.equal(charges.length, 0);
+    assert.ok(summary.items.every((i) => i.chargeable === false));
+    assert.equal(summary.failed, 2);
+});
+
+test('plain-text response with selector -> selector_not_found, not charged', async () => {
+    const server = http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('Price $10\nIn stock\n');
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    try {
+        const charges = [];
+        const summary = await runMonitor(
+            { urls: [`http://127.0.0.1:${server.address().port}/feed`], selector: '.price' },
+            {
+                store: memoryStore(), allowPrivate: true,
+                charge: async (e) => { charges.push(e); return { chargedCount: 1 }; },
+                pushItem: async () => {}, log: {},
+            },
+        );
+        assert.equal(summary.items[0].status, 'selector_not_found');
+        assert.equal(charges.length, 0);
+    } finally {
+        server.close();
+    }
+});
+
+test('baseline fingerprint includes mode and finalUrl', () => {
+    const base = { selector: null, ignoreSelectors: [], keywords: [] };
+    const a = baselineKey('https://example.com', { ...base, mode: 'html', finalUrl: 'https://example.com/' });
+    assert.notEqual(a, baselineKey('https://example.com', { ...base, mode: 'plain', finalUrl: 'https://example.com/' }));
+    assert.notEqual(a, baselineKey('https://example.com', { ...base, mode: 'html', finalUrl: 'https://example.com/new' }));
+    assert.equal(a, baselineKey('https://example.com', { ...base, mode: 'html', finalUrl: 'https://example.com/' }));
+});
+
+test('ssrf: transition/compatible/site-local IPv6 ranges blocked', () => {
+    for (const ip of [
+        '2002:7f00:1::1', // 6to4 embedding 127.0.0.1
+        '2002:808:808::1', // 6to4 embedding public v4: still blocked
+        '64:ff9b::a9fe:a9fe', // NAT64 embedding metadata IP
+        '64:ff9b:1::1', // local-use NAT64
+        '2001::1', // Teredo
+        '::7f00:1', // IPv4-compatible ::127.0.0.1
+        '::808:808', // IPv4-compatible public: still blocked
+        'fec0::1', // site-local
+        'feff::1', // fec0::/10 upper edge
+    ]) {
+        assert.equal(isPrivateOrReservedIp(ip), true, ip);
+    }
+    // IPv4-mapped/translated judged by embedded address.
+    assert.equal(isPrivateOrReservedIp('::ffff:127.0.0.1'), true);
+    assert.equal(isPrivateOrReservedIp('::ffff:8.8.8.8'), false);
+    assert.equal(isPrivateOrReservedIp('2606:4700:4700::1111'), false);
+});
+
+test('ssrf: DNS lookup timeout is a fetch failure, not a hang', async () => {
+    const started = Date.now();
+    const result = await resolvePublicHost('slow.example', {
+        resolve: () => new Promise(() => {}), // never answers
+        timeoutMs: 50,
+    });
+    assert.deepEqual(result, { ok: false, reason: 'dns_lookup_failed' });
+    assert.ok(Date.now() - started < 2000);
+    const noAnswer = await resolvePublicHost('empty.example', { resolve: async () => [] });
+    assert.deepEqual(noAnswer, { ok: false, reason: 'dns_lookup_failed' });
+});
+
+test('blocked detection: embedded captcha on readable page is not blocked', () => {
+    const pricing = '<p>Pro plan $24/month with unlimited projects and priority support for growing teams.</p>'.repeat(40);
+    const page = `<html><head><title>Pricing</title></head><body><main>${pricing}</main>`
+        + '<form><div class="g-recaptcha" data-sitekey="x"></div></form></body></html>';
+    assert.equal(detectBlockedPage(page), false);
+    // Soft-block / challenge pages: marker + little other text.
+    assert.equal(detectBlockedPage('<html><body><h1>Access denied</h1><p>Error 1020</p></body></html>'), true);
+    assert.equal(detectBlockedPage('<html><body><p>Please verify you are human to continue.</p><div class="h-captcha"></div></body></html>'), true);
+    assert.equal(detectBlockedPage('<html><head><title>Just a moment...</title></head><body><div class="cf-challenge"></div></body></html>'), true);
+    assert.equal(detectBlockedPage('<html><body><h1>Request blocked</h1></body></html>'), true);
+    // Normal small page without markers stays ok.
+    assert.equal(detectBlockedPage('<html><body><p>Price $10</p></body></html>'), false);
+});
+
+test('fetch: soft-block 200 page reported blocked; readable captcha page ok', async () => {
+    let mode = 'soft-block';
+    const server = http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        if (mode === 'soft-block') res.end('<html><body><h1>Access denied</h1><p>Your request has been blocked.</p></body></html>');
+        else res.end(`<html><body>${'<p>Pro plan $24/month, Team plan $59/month, annual billing saves twenty percent.</p>'.repeat(40)}<div class="g-recaptcha"></div></body></html>`);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${server.address().port}/page`;
+    try {
+        assert.equal((await fetchPage(url, { allowPrivate: true })).outcome, 'blocked');
+        mode = 'readable';
+        assert.equal((await fetchPage(url, { allowPrivate: true })).outcome, 'ok');
+    } finally {
+        server.close();
+    }
+});
+
+test('fetch: total time budget spans redirect hops', async () => {
+    const server = http.createServer((req, res) => {
+        setTimeout(() => {
+            res.writeHead(302, { location: '/next' });
+            res.end();
+        }, 120);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    try {
+        const started = Date.now();
+        const result = await fetchPage(`http://127.0.0.1:${server.address().port}/start`, {
+            allowPrivate: true, timeoutMs: 5000, totalBudgetMs: 250, maxRedirects: 10,
+        });
+        assert.equal(result.outcome, 'fetch_error');
+        assert.ok(Date.now() - started < 2000, 'budget must cut the redirect chain');
+    } finally {
+        server.close();
+    }
+});
+
+test('browser manager: disconnected browser is relaunched on next get', async () => {
+    let launches = 0;
+    const makeBrowser = () => {
+        const handlers = {};
+        return {
+            connected: true,
+            on: (event, fn) => { handlers[event] = fn; },
+            isConnected() { return this.connected; },
+            async close() { this.connected = false; },
+            crash() { this.connected = false; handlers.disconnected?.(); },
+        };
+    };
+    const manager = createBrowserManager(async () => { launches++; return makeBrowser(); });
+    const first = await manager.get();
+    assert.equal(await manager.get(), first, 'same browser reused while connected');
+    first.crash();
+    const second = await manager.get();
+    assert.notEqual(second, first);
+    assert.equal(launches, 2);
+    await manager.close();
+});
+
+test('screenshot key: input URL + config fingerprint, config-separated', () => {
+    const a = screenshotKeyFor('https://example.com/pricing', { selector: '.price' });
+    assert.equal(a, screenshotKeyFor('https://example.com/pricing', { selector: '.price' }));
+    assert.notEqual(a, screenshotKeyFor('https://example.com/pricing', { selector: '.terms' }));
+    assert.notEqual(a, screenshotKeyFor('https://example.com/pricing'));
+    assert.match(a, /^screenshot-[0-9a-f]{16}\.png$/);
+});
+
+test('maxConcurrency clamped to 1..10 with NaN guard', async () => {
+    const { server, url } = await fixtureServer(() => '<body><p>Hello</p></body>');
+    try {
+        for (const bad of [Number.NaN, 'abc', undefined, 0, -3, 999]) {
+            const summary = await runMonitor(
+                { urls: [url], maxConcurrency: bad },
+                {
+                    store: memoryStore(), allowPrivate: true,
+                    charge: async () => ({ chargedCount: 1 }),
+                    pushItem: async () => {}, log: {},
+                },
+            );
+            assert.equal(summary.items[0].status, 'baseline_created', `maxConcurrency=${bad}`);
+        }
+    } finally {
+        server.close();
+    }
+});
+
+test('webhook: changes and failures carry actual chargedEvents', async () => {
+    let received = null;
+    const server = http.createServer((req, res) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+            received = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            res.writeHead(200);
+            res.end('ok');
+        });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    try {
+        await sendWebhook({
+            webhookUrl: `http://127.0.0.1:${server.address().port}/hook`,
+            summary: {
+                runId: 'r3', totalUrls: 2, changed: 1, unchanged: 0, baselineCreated: 0, failed: 1,
+                chargedPageChecks: 1, chargedScreenshots: 0,
+                items: [
+                    {
+                        url: 'https://example.com/pricing', finalUrl: 'https://example.com/pricing',
+                        changed: true, status: 'changed', addedCount: 1, removedCount: 1,
+                        addedLines: ['Pro $24'], removedLines: ['Pro $20'], screenshotKey: null,
+                        chargedEvents: ['page-check'],
+                    },
+                    {
+                        url: 'https://example.com/blocked', changed: false, status: 'blocked',
+                        error: 'http_403', chargedEvents: [],
+                    },
+                ],
+            },
+            log: {}, allowPrivate: true,
+        });
+        assert.deepEqual(received.changes[0].chargedEvents, ['page-check']);
+        assert.equal(received.changes[0].screenshotCharged, false);
+        assert.deepEqual(received.failures[0].chargedEvents, []);
     } finally {
         server.close();
     }

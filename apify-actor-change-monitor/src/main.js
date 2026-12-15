@@ -7,9 +7,14 @@ export const DEFAULT_BASELINE_STORE = 'bulk-website-change-monitor-baselines-v1'
 
 await Actor.init();
 
+let runFailure = null;
 try {
     const input = (await Actor.getInput()) ?? {};
-    const urls = (input.urls ?? []).map((u) => (typeof u === 'string' ? u : u?.url)).filter(Boolean);
+    // Entries pass through untouched (strings or { url, selector?,
+    // ignoreSelectors?, keywords? }); runMonitor resolves per-URL overrides
+    // against the run-level defaults below.
+    const urls = (input.urls ?? []).filter((u) =>
+        (typeof u === 'string' && u.trim()) || (typeof u?.url === 'string' && u.url.trim()));
     if (!urls.length) {
         throw new Error('Input "urls" must contain at least one URL.');
     }
@@ -24,7 +29,9 @@ try {
         set: (key, value) => kvStore.setValue(key, value),
     };
 
-    const summary = await runMonitor(
+    let summary;
+    try {
+        summary = await runMonitor(
         {
             urls,
             selector: input.selector || null,
@@ -40,6 +47,8 @@ try {
             // Stable per-run id so charge idempotency keys are reproducible
             // on retry within the run (never timestamp-based).
             runId: Actor.getEnv().actorRunId || undefined,
+            // Return the SDK ChargeResult: runMonitor interprets it to
+            // detect items trimmed by the synthetic dataset-item event.
             pushItem: (item) => Actor.pushData(item),
             charge: async (eventName, idempotencyKey) => {
                 const result = await Actor.charge({ eventName, count: 1, idempotencyKey });
@@ -48,11 +57,22 @@ try {
                     eventChargeLimitReached: Boolean(result?.eventChargeLimitReached),
                 };
             },
-            takeScreenshot: (url) => takeScreenshot(url, {
+            takeScreenshot: (url, opts = {}) => takeScreenshot(url, {
                 storeBinary: (key, buffer) => kvStore.setValue(key, buffer, { contentType: 'image/png' }),
+                keyUrl: opts.keyUrl,
+                config: opts.config,
             }),
         },
-    );
+        );
+    } catch (err) {
+        // Baseline write failure after report+charge: runMonitor throws
+        // with the summary attached. Persist summary + webhook as usual,
+        // then fail the run visibly below instead of ending normally.
+        if (!err?.summary) throw err;
+        summary = err.summary;
+        runFailure = err;
+        log.error(`Run failed: ${err.message}`);
+    }
 
     const { items, ...summaryCounts } = summary;
     log.info('Run summary', summaryCounts);
@@ -72,5 +92,9 @@ try {
     }
 } finally {
     await closeScreenshotBrowser();
-    await Actor.exit();
+    if (runFailure) {
+        await Actor.fail(runFailure.message);
+    } else {
+        await Actor.exit();
+    }
 }
